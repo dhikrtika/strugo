@@ -1,5 +1,20 @@
 # Server Strugo
 
-Folder ini untuk API FastAPI (Python) yang mengambil data transaksi dari teks struk dan menyimpannya di SQLite. Saat layanan online, basis data akan beralih ke PostgreSQL.
+API FastAPI (Python) yang mengambil data transaksi dari teks struk dan menyimpannya. Format datanya ada di [docs/api.md](../docs/api.md).
 
-Penyiapan server dimulai di [issue #2](https://github.com/dhikrtika/strugo/issues/2).
+## Menjalankan
+
+Butuh [uv](https://docs.astral.sh/uv/getting-started/installation/). Jalankan dari folder `server`:
+
+```
+uv sync
+uv run fastapi dev main.py
+```
+
+Buka http://127.0.0.1:8000/health. Hasilnya `{"status":"ok"}`. Dokumentasi API ada di http://127.0.0.1:8000/docs.
+
+## Menjalankan tes
+
+```
+uv run pytest
+```

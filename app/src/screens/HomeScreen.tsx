@@ -199,7 +199,7 @@ const styles = StyleSheet.create({
   },
   container: {
     flex: 1,
-    justifyContent: 'center',
+    paddingTop: spacing.xs,
     paddingHorizontal: layout.screenMargin,
   },
   title: {
@@ -211,9 +211,6 @@ const styles = StyleSheet.create({
     minWidth: layout.touchMin,
     paddingHorizontal: spacing.md,
     borderRadius: radii.control,
-    borderWidth: layout.hairline,
-    borderColor: colors.borderStrong,
-    backgroundColor: colors.surface,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -222,7 +219,7 @@ const styles = StyleSheet.create({
   },
   logoutButtonText: {
     ...typography.bodyStrong,
-    color: colors.textPrimary,
+    color: colors.textSecondary,
   },
   subtitle: {
     ...typography.body,

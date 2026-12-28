@@ -32,7 +32,7 @@ Aplikasi React Native dan Expo untuk mencatat pengeluaran QRIS dan melihat sisa 
 
 3. Atur `EXPO_PUBLIC_API_URL` di `app/.env` sesuai cara menjalankan aplikasi:
 
-   - **Android Emulator** (server jalan di komputer yang sama):
+   - **Android Emulator** (nilai bawaan di `.env.example`, mengarah ke server di komputer yang sama):
 
      ```env
      EXPO_PUBLIC_API_URL=http://10.0.2.2:8000

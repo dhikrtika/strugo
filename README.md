@@ -2,7 +2,7 @@
 
 Strugo membantu mahasiswa di Indonesia mencatat pengeluaran setelah membayar lewat QRIS dan melihat sisa anggaran bulan ini.
 
-**Status awal** — Belum ada aplikasi atau server yang bisa dijalankan. Pengerjaan dimulai di [issue #2](https://github.com/dhikrtika/strugo/issues/2) dan [issue #8](https://github.com/dhikrtika/strugo/issues/8).
+**Status awal** — Kerangka server sudah bisa dijalankan, lihat [server/README.md](server/README.md). Aplikasinya belum ada dan dimulai di [issue #8](https://github.com/dhikrtika/strugo/issues/8).
 
 ## Cara kerja
 

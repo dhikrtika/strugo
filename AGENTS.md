@@ -10,6 +10,6 @@ Read receipt images on the phone. Never send images to the server.
 Extract the amount, merchant and date, then discard the receipt text. Never log it.
 Keep real receipts and `.env` out of Git. Use fake data only in examples and tests.
 
-There is no check command yet. Issues #2 and #8 will add checks for the server and app respectively.
+App checks live in `app/`: run `npm run lint`, `npm run typecheck`, and `npm test` inside `app/`. Server checks will be added in issue #2.
 
 DESIGN.md is private and not in Git. If you have it, or your task includes parts of it, follow it for any UI work. Checkers compare screens against it.

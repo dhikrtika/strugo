@@ -1,0 +1,73 @@
+export interface AppEnv {
+  readonly apiUrl: string;
+}
+
+export type EnvResult =
+  | { readonly ok: true; readonly env: AppEnv }
+  | { readonly ok: false; readonly error: string };
+
+export class EnvConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'EnvConfigError';
+  }
+}
+
+export function parseApiUrl(rawUrl: string | undefined): string {
+  const trimmed = rawUrl?.trim() ?? '';
+  if (!trimmed) {
+    throw new EnvConfigError(
+      'EXPO_PUBLIC_API_URL belum diatur. Salin app/.env.example menjadi app/.env dan isi alamat server.'
+    );
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new EnvConfigError(
+      `EXPO_PUBLIC_API_URL tidak valid: "${trimmed}". Gunakan URL http:// atau https:// yang lengkap.`
+    );
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new EnvConfigError(
+      `EXPO_PUBLIC_API_URL harus memakai protokol http:// atau https:// (diterima: "${parsed.protocol}").`
+    );
+  }
+
+  if (!parsed.hostname) {
+    throw new EnvConfigError(
+      `EXPO_PUBLIC_API_URL harus memiliki nama host yang valid: "${trimmed}".`
+    );
+  }
+
+  return trimmed.replace(/\/+$/, '');
+}
+
+export function getEnv(
+  rawApiUrl: string | undefined = process.env.EXPO_PUBLIC_API_URL
+): AppEnv {
+  return {
+    apiUrl: parseApiUrl(rawApiUrl),
+  };
+}
+
+export function resolveEnv(
+  rawApiUrl: string | undefined = process.env.EXPO_PUBLIC_API_URL
+): EnvResult {
+  try {
+    return {
+      ok: true,
+      env: getEnv(rawApiUrl),
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : 'Konfigurasi EXPO_PUBLIC_API_URL tidak valid.',
+    };
+  }
+}

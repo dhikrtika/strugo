@@ -2,7 +2,11 @@
 
 Strugo membantu mahasiswa di Indonesia mencatat pengeluaran setelah membayar lewat QRIS dan melihat sisa anggaran bulan ini.
 
-**Status awal** — Kerangka server sudah bisa dijalankan, lihat [server/README.md](server/README.md). Aplikasinya belum ada dan dimulai di [issue #8](https://github.com/dhikrtika/strugo/issues/8).
+**Status** — Kerangka server ([server/README.md](server/README.md)) dan kerangka aplikasi React Native + Expo ([app/README.md](app/README.md)) sudah siap dijalankan dan dites.
+
+## Menjalankan aplikasi
+
+Lihat panduan lengkap instalasi, pengaturan `.env`, cara membuka di Android, dan perintah pengujian di [app/README.md](app/README.md).
 
 ## Cara kerja
 

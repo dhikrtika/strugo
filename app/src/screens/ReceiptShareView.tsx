@@ -11,7 +11,16 @@ import {
   type ReceiptFlowState,
 } from '../hooks/useReceiptShareFlow';
 import { type Pengeluaran } from '../services/strukApi';
-import { formatRupiah } from '../utils/date';
+import {
+  colors,
+  elevation,
+  layout,
+  radii,
+  spacing,
+  tabularNumsStyle,
+  typography,
+} from '../theme/tokens';
+import { formatIndonesianDate, formatRupiah } from '../utils/date';
 
 type ActiveReceiptFlowState = Exclude<ReceiptFlowState, { status: 'idle' }>;
 
@@ -24,33 +33,92 @@ export interface ReceiptShareViewProps {
   readonly onManualInputPress?: (reason: ManualFallbackReason) => void;
 }
 
-function ExpenseDetailsCard({
+function ActionButton({
+  label,
+  variant,
+  onPress,
+  testID,
+  flex,
+}: {
+  readonly label: string;
+  readonly variant: 'primary' | 'secondary';
+  readonly onPress: () => void;
+  readonly testID: string;
+  readonly flex?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.buttonBase,
+        flex ? styles.buttonFlex : undefined,
+        variant === 'primary'
+          ? pressed
+            ? styles.primaryButtonPressed
+            : styles.primaryButton
+          : pressed
+            ? styles.secondaryButtonPressed
+            : styles.secondaryButton,
+      ]}
+      testID={testID}
+    >
+      <Text
+        style={
+          variant === 'primary'
+            ? styles.primaryButtonText
+            : styles.secondaryButtonText
+        }
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+function ExpensePreviewBlock({
   pengeluaran,
   merchantTestId,
   nominalTestId,
   dateTestId,
 }: {
   readonly pengeluaran: Pengeluaran;
-  readonly merchantTestId?: string;
-  readonly nominalTestId?: string;
-  readonly dateTestId?: string;
+  readonly merchantTestId: string;
+  readonly nominalTestId: string;
+  readonly dateTestId: string;
 }) {
+  const hasMerchant = pengeluaran.merchant !== null;
+
   return (
-    <View style={styles.detailCard}>
-      <Text style={styles.detailLabel}>Toko</Text>
-      <Text style={styles.detailValue} testID={merchantTestId}>
-        {pengeluaran.merchant ?? 'Toko tidak terbaca'}
-      </Text>
+    <View style={styles.previewBlock} testID="duplicate-preview">
+      <View style={styles.previewRow}>
+        <Text style={styles.rowLabel}>Toko</Text>
+        <Text
+          numberOfLines={1}
+          style={hasMerchant ? styles.rowValue : styles.rowValueMuted}
+          testID={merchantTestId}
+        >
+          {pengeluaran.merchant ?? 'Toko tidak terbaca'}
+        </Text>
+      </View>
 
-      <Text style={[styles.detailLabel, styles.detailSpacing]}>Nominal</Text>
-      <Text style={styles.detailAmount} testID={nominalTestId}>
-        {formatRupiah(pengeluaran.nominal)}
-      </Text>
+      <View style={styles.hairlineDivider} />
 
-      <Text style={[styles.detailLabel, styles.detailSpacing]}>Tanggal</Text>
-      <Text style={styles.detailValue} testID={dateTestId}>
-        {pengeluaran.tanggal}
-      </Text>
+      <View style={styles.previewRow}>
+        <Text style={styles.rowLabel}>Nominal</Text>
+        <Text style={styles.rowAmount} testID={nominalTestId}>
+          {formatRupiah(pengeluaran.nominal)}
+        </Text>
+      </View>
+
+      <View style={styles.hairlineDivider} />
+
+      <View style={styles.previewRow}>
+        <Text style={styles.rowLabel}>Tanggal</Text>
+        <Text style={styles.rowDate} testID={dateTestId}>
+          {formatIndonesianDate(pengeluaran.tanggal)}
+        </Text>
+      </View>
     </View>
   );
 }
@@ -66,184 +134,213 @@ export function ReceiptShareView({
   switch (state.status) {
     case 'reading_ocr':
       return (
-        <View style={styles.card} testID="receipt-reading-ocr">
-          <ActivityIndicator size="large" color="#0F172A" style={styles.spinner} />
-          <Text style={styles.title}>Membaca teks struk di HP...</Text>
+        <View style={styles.sheet} testID="receipt-reading-ocr">
+          <ActivityIndicator
+            size="large"
+            color={colors.accentPrimary}
+            style={styles.spinner}
+          />
+          <Text style={styles.title}>Membaca struk di HP...</Text>
           <Text style={styles.description}>
-            Gambar struk diproses langsung di ponsel dan tidak pernah dikirim ke
-            server.
+            Gambar struk tetap di HP kamu.
           </Text>
         </View>
       );
 
     case 'submitting':
       return (
-        <View style={styles.card} testID="receipt-submitting">
-          <ActivityIndicator size="large" color="#0F172A" style={styles.spinner} />
+        <View style={styles.sheet} testID="receipt-submitting">
+          <ActivityIndicator
+            size="large"
+            color={colors.accentPrimary}
+            style={styles.spinner}
+          />
           <Text style={styles.title}>Menyimpan pengeluaran...</Text>
           <Text style={styles.description}>
-            Mengirim teks struk ke server untuk membaca nominal, toko, dan
-            tanggal.
+            Gambar struk tetap di HP kamu. Hanya teksnya yang dikirim ke server.
           </Text>
         </View>
       );
 
-    case 'saved':
+    case 'saved': {
+      const hasMerchant = state.pengeluaran.merchant !== null;
       return (
-        <View style={[styles.card, styles.cardSuccess]} testID="receipt-saved">
-          <Text style={styles.badgeSuccess}>Tersimpan</Text>
-          <Text style={styles.title}>Pengeluaran berhasil dicatat</Text>
-          <ExpenseDetailsCard
-            pengeluaran={state.pengeluaran}
-            merchantTestId="saved-merchant"
-            nominalTestId="saved-nominal"
-            dateTestId="saved-date"
-          />
-          <Pressable
-            accessibilityRole="button"
-            onPress={onDismiss}
-            style={styles.primaryButton}
-            testID="receipt-done-button"
+        <View style={styles.sheet} testID="receipt-saved">
+          <View style={styles.pillHealthy}>
+            <View style={styles.healthyDot} />
+            <Text style={styles.pillHealthyText}>Tersimpan</Text>
+          </View>
+
+          <Text style={styles.title}>Pengeluaran tersimpan</Text>
+
+          <Text
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
+            numberOfLines={1}
+            style={styles.heroAmount}
+            testID="saved-nominal"
           >
-            <Text style={styles.primaryButtonText}>Selesai</Text>
-          </Pressable>
+            {formatRupiah(state.pengeluaran.nominal)}
+          </Text>
+
+          <View style={styles.detailList}>
+            <View style={styles.detailRow}>
+              <Text style={styles.rowLabel}>Toko</Text>
+              <Text
+                numberOfLines={1}
+                style={hasMerchant ? styles.rowValue : styles.rowValueMuted}
+                testID="saved-merchant"
+              >
+                {state.pengeluaran.merchant ?? 'Toko tidak terbaca'}
+              </Text>
+            </View>
+
+            <View style={styles.hairlineDivider} />
+
+            <View style={styles.detailRow}>
+              <Text style={styles.rowLabel}>Tanggal</Text>
+              <Text style={styles.rowDate} testID="saved-date">
+                {formatIndonesianDate(state.pengeluaran.tanggal)}
+              </Text>
+            </View>
+          </View>
+
+          <ActionButton
+            label="Selesai"
+            variant="primary"
+            onPress={onDismiss}
+            testID="receipt-done-button"
+          />
         </View>
       );
+    }
 
     case 'duplicate':
       return (
-        <View
-          style={[styles.card, styles.cardWarning]}
-          testID="receipt-duplicate"
-        >
-          <Text style={styles.badgeWarning}>Perlu konfirmasi</Text>
-          <Text style={styles.title}>Pengeluaran mungkin dobel</Text>
+        <View style={styles.sheet} testID="receipt-duplicate">
+          <View style={styles.bannerWarning}>
+            <View style={styles.warningDot} />
+            <Text style={styles.bannerWarningLabel}>Perlu konfirmasi</Text>
+          </View>
+
+          <Text style={styles.title}>Pengeluaran mirip sudah tercatat</Text>
           <Text style={styles.description} testID="duplicate-message">
             {state.pesan}
           </Text>
-          <ExpenseDetailsCard
+
+          <ExpensePreviewBlock
             pengeluaran={state.existingPengeluaran}
             merchantTestId="duplicate-merchant"
             nominalTestId="duplicate-nominal"
             dateTestId="duplicate-date"
           />
+
           <View style={styles.buttonRow}>
-            <Pressable
-              accessibilityRole="button"
+            <ActionButton
+              flex
+              label="Batal"
+              variant="secondary"
               onPress={onCancelDuplicate}
-              style={[styles.secondaryButton, styles.buttonFlex]}
               testID="duplicate-cancel-button"
-            >
-              <Text style={styles.secondaryButtonText}>Batal</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
+            />
+            <ActionButton
+              flex
+              label="Tetap simpan"
+              variant="primary"
               onPress={onConfirmDuplicate}
-              style={[styles.primaryButton, styles.buttonFlex]}
               testID="duplicate-confirm-button"
-            >
-              <Text style={styles.primaryButtonText}>Tetap simpan</Text>
-            </Pressable>
+            />
           </View>
         </View>
       );
 
     case 'manual_fallback':
       return (
-        <View
-          style={[styles.card, styles.cardWarning]}
-          testID="receipt-manual-fallback"
-        >
-          <Text style={styles.badgeWarning}>Isi manual</Text>
+        <View style={styles.sheet} testID="receipt-manual-fallback">
+          <View style={styles.bannerInfo}>
+            <Text style={styles.bannerInfoLabel}>Isi manual</Text>
+            <Text
+              style={styles.bannerInfoText}
+              testID="manual-fallback-message"
+            >
+              {state.pesan}
+            </Text>
+          </View>
+
           <Text style={styles.title}>Isi pengeluaran sendiri</Text>
-          <Text style={styles.description} testID="manual-fallback-message">
-            {state.pesan}
+          <Text style={styles.description}>
+            Teks struk tidak disimpan. Lanjutkan pencatatan lewat form input
+            manual.
           </Text>
-          <Text style={styles.helperText}>
-            Teks struk tidak disimpan. Kamu dapat melanjutkan pencatatan lewat
-            form input manual.
-          </Text>
+
           <View style={styles.buttonStack}>
             {onManualInputPress ? (
-              <Pressable
-                accessibilityRole="button"
+              <ActionButton
+                label="Buka form manual"
+                variant="primary"
                 onPress={() => onManualInputPress(state.reason)}
-                style={styles.primaryButton}
                 testID="manual-fallback-open-button"
-              >
-                <Text style={styles.primaryButtonText}>Buka form manual</Text>
-              </Pressable>
+              />
             ) : null}
-            <Pressable
-              accessibilityRole="button"
+            <ActionButton
+              label="Tutup"
+              variant={onManualInputPress ? 'secondary' : 'primary'}
               onPress={onDismiss}
-              style={
-                onManualInputPress ? styles.secondaryButton : styles.primaryButton
-              }
               testID="receipt-dismiss-button"
-            >
-              <Text
-                style={
-                  onManualInputPress
-                    ? styles.secondaryButtonText
-                    : styles.primaryButtonText
-                }
-              >
-                Tutup
-              </Text>
-            </Pressable>
+            />
           </View>
         </View>
       );
 
     case 'auth_required':
       return (
-        <View
-          style={[styles.card, styles.cardError]}
-          testID="receipt-auth-required"
-        >
-          <Text style={styles.badgeError}>Belum login</Text>
+        <View style={styles.sheet} testID="receipt-auth-required">
+          <View style={styles.bannerDanger}>
+            <Text style={styles.bannerDangerLabel}>Belum login</Text>
+            <Text style={styles.bannerDangerText} testID="auth-required-message">
+              {state.pesan}
+            </Text>
+          </View>
+
           <Text style={styles.title}>Masuk ke Strugo terlebih dahulu</Text>
-          <Text style={styles.errorText} testID="auth-required-message">
-            {state.pesan}
-          </Text>
-          <Pressable
-            accessibilityRole="button"
+
+          <ActionButton
+            label="Tutup"
+            variant="secondary"
             onPress={onDismiss}
-            style={styles.secondaryButton}
             testID="receipt-dismiss-button"
-          >
-            <Text style={styles.secondaryButtonText}>Tutup</Text>
-          </Pressable>
+          />
         </View>
       );
 
     case 'error':
       return (
-        <View style={[styles.card, styles.cardError]} testID="receipt-error">
-          <Text style={styles.badgeError}>Gagal memproses</Text>
+        <View style={styles.sheet} testID="receipt-error">
+          <View style={styles.bannerDanger}>
+            <Text style={styles.bannerDangerLabel}>Gagal memproses</Text>
+            <Text style={styles.bannerDangerText} testID="receipt-error-message">
+              {state.pesan}
+            </Text>
+          </View>
+
           <Text style={styles.title}>Struk belum tersimpan</Text>
-          <Text style={styles.errorText} testID="receipt-error-message">
-            {state.pesan}
-          </Text>
+
           <View style={styles.buttonRow}>
-            <Pressable
-              accessibilityRole="button"
+            <ActionButton
+              flex
+              label="Tutup"
+              variant="secondary"
               onPress={onDismiss}
-              style={[styles.secondaryButton, styles.buttonFlex]}
               testID="receipt-dismiss-button"
-            >
-              <Text style={styles.secondaryButtonText}>Tutup</Text>
-            </Pressable>
+            />
             {state.canRetry ? (
-              <Pressable
-                accessibilityRole="button"
+              <ActionButton
+                flex
+                label="Coba lagi"
+                variant="primary"
                 onPress={onRetry}
-                style={[styles.primaryButton, styles.buttonFlex]}
                 testID="receipt-retry-button"
-              >
-                <Text style={styles.primaryButtonText}>Coba lagi</Text>
-              </Pressable>
+              />
             ) : null}
           </View>
         </View>
@@ -252,139 +349,208 @@ export function ReceiptShareView({
 }
 
 const styles = StyleSheet.create({
-  card: {
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    backgroundColor: '#FFFFFF',
-    padding: 20,
-  },
-  cardSuccess: {
-    borderColor: '#BBF7D0',
-    backgroundColor: '#F0FDF4',
-  },
-  cardWarning: {
-    borderColor: '#FDE68A',
-    backgroundColor: '#FFFBEB',
-  },
-  cardError: {
-    borderColor: '#FECACA',
-    backgroundColor: '#FEF2F2',
+  sheet: {
+    borderRadius: radii.sheet,
+    borderWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
+    backgroundColor: colors.surface,
+    padding: spacing.lg,
+    ...elevation.sheet,
   },
   spinner: {
-    marginBottom: 16,
+    marginBottom: spacing.lg,
   },
-  badgeSuccess: {
-    fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
-    color: '#166534',
-    marginBottom: 6,
+  pillHealthy: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    borderRadius: radii.pill,
+    backgroundColor: colors.accentSubtle,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    marginBottom: spacing.md,
   },
-  badgeWarning: {
-    fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
-    color: '#92400E',
-    marginBottom: 6,
+  healthyDot: {
+    width: spacing.sm,
+    height: spacing.sm,
+    borderRadius: radii.pill,
+    backgroundColor: colors.healthySolid,
   },
-  badgeError: {
-    fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
-    color: '#991B1B',
-    marginBottom: 6,
+  pillHealthyText: {
+    ...typography.caption,
+    color: colors.accentText,
+  },
+  bannerWarning: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    borderRadius: radii.pill,
+    borderWidth: layout.hairline,
+    borderColor: colors.warningBorder,
+    backgroundColor: colors.warningSurface,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    marginBottom: spacing.md,
+  },
+  warningDot: {
+    width: spacing.sm,
+    height: spacing.sm,
+    borderRadius: radii.pill,
+    backgroundColor: colors.warningSolid,
+  },
+  bannerWarningLabel: {
+    ...typography.caption,
+    color: colors.warningText,
+  },
+  bannerInfo: {
+    borderRadius: radii.sm,
+    borderWidth: layout.hairline,
+    borderColor: colors.infoBorder,
+    backgroundColor: colors.infoSurface,
+    padding: spacing.md,
+    marginBottom: spacing.lg,
+  },
+  bannerInfoLabel: {
+    ...typography.caption,
+    color: colors.infoText,
+    marginBottom: spacing.xs,
+  },
+  bannerInfoText: {
+    ...typography.body,
+    color: colors.infoText,
+  },
+  bannerDanger: {
+    borderRadius: radii.sm,
+    borderWidth: layout.hairline,
+    borderColor: colors.dangerBorder,
+    backgroundColor: colors.dangerSurface,
+    padding: spacing.md,
+    marginBottom: spacing.lg,
+  },
+  bannerDangerLabel: {
+    ...typography.caption,
+    color: colors.dangerText,
+    marginBottom: spacing.xs,
+  },
+  bannerDangerText: {
+    ...typography.body,
+    color: colors.dangerText,
   },
   title: {
-    fontSize: 20,
-    fontWeight: '700',
-    color: '#0F172A',
-    marginBottom: 8,
+    ...typography.sectionTitle,
+    color: colors.textPrimary,
+    marginBottom: spacing.sm,
   },
   description: {
-    fontSize: 15,
-    lineHeight: 22,
-    color: '#475569',
-    marginBottom: 16,
+    ...typography.body,
+    color: colors.textSecondary,
+    marginBottom: spacing.lg,
   },
-  helperText: {
-    fontSize: 13,
-    lineHeight: 20,
-    color: '#64748B',
-    marginBottom: 16,
+  heroAmount: {
+    ...typography.heroAmount,
+    color: colors.textPrimary,
+    marginBottom: spacing.lg,
   },
-  errorText: {
-    fontSize: 14,
-    lineHeight: 20,
-    color: '#991B1B',
-    marginBottom: 16,
+  detailList: {
+    borderTopWidth: layout.hairline,
+    borderBottomWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
+    marginBottom: spacing.lg,
   },
-  detailCard: {
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    backgroundColor: '#FFFFFF',
-    padding: 14,
-    marginBottom: 16,
+  detailRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.md,
+    paddingVertical: spacing.md,
   },
-  detailLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    letterSpacing: 0.3,
-    textTransform: 'uppercase',
-    color: '#64748B',
-    marginBottom: 2,
+  previewBlock: {
+    borderRadius: radii.sm,
+    borderWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
+    backgroundColor: colors.surfaceSubtle,
+    paddingHorizontal: spacing.md,
+    marginBottom: spacing.lg,
   },
-  detailSpacing: {
-    marginTop: 10,
+  previewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.md,
+    paddingVertical: spacing.md,
   },
-  detailValue: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#0F172A',
+  hairlineDivider: {
+    height: layout.hairline,
+    backgroundColor: colors.borderSubtle,
   },
-  detailAmount: {
-    fontSize: 20,
-    fontWeight: '700',
-    color: '#0F172A',
+  rowLabel: {
+    ...typography.label,
+    color: colors.textSecondary,
+  },
+  rowValue: {
+    ...typography.bodyStrong,
+    color: colors.textPrimary,
+    flexShrink: 1,
+    textAlign: 'right',
+  },
+  rowValueMuted: {
+    ...typography.body,
+    color: colors.textMuted,
+    flexShrink: 1,
+    textAlign: 'right',
+  },
+  rowAmount: {
+    ...typography.amountRow,
+    color: colors.textPrimary,
+  },
+  rowDate: {
+    ...typography.bodyStrong,
+    ...tabularNumsStyle,
+    color: colors.textPrimary,
   },
   buttonRow: {
     flexDirection: 'row',
-    gap: 12,
+    gap: spacing.md,
   },
   buttonStack: {
-    gap: 10,
+    gap: spacing.sm,
   },
   buttonFlex: {
     flex: 1,
   },
-  primaryButton: {
-    borderRadius: 10,
-    backgroundColor: '#0F172A',
-    paddingVertical: 12,
-    paddingHorizontal: 16,
+  buttonBase: {
+    height: layout.buttonHeight,
+    minHeight: layout.touchMin,
+    minWidth: layout.touchMin,
+    borderRadius: radii.control,
+    paddingHorizontal: spacing.lg,
     alignItems: 'center',
+    justifyContent: 'center',
+  },
+  primaryButton: {
+    backgroundColor: colors.accentPrimary,
+  },
+  primaryButtonPressed: {
+    backgroundColor: colors.accentPressed,
   },
   primaryButtonText: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#FFFFFF',
+    ...typography.bodyStrong,
+    color: colors.textInverse,
   },
   secondaryButton: {
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    backgroundColor: '#FFFFFF',
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    alignItems: 'center',
+    borderWidth: layout.hairline,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.surface,
+  },
+  secondaryButtonPressed: {
+    borderWidth: layout.hairline,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.surfaceSubtle,
   },
   secondaryButtonText: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#0F172A',
+    ...typography.bodyStrong,
+    color: colors.textPrimary,
   },
 });

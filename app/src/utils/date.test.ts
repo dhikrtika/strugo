@@ -1,4 +1,4 @@
-import { formatLocalDate, formatRupiah } from './date';
+import { formatIndonesianDate, formatLocalDate, formatRupiah } from './date';
 
 describe('date & rupiah utils', () => {
   describe('formatLocalDate', () => {
@@ -28,13 +28,27 @@ describe('date & rupiah utils', () => {
     });
   });
 
+  describe('formatIndonesianDate', () => {
+    it('memformat YYYY-MM-DD ke tanggal Indonesia ringkas tanpa konversi UTC', () => {
+      expect(formatIndonesianDate('2026-12-28')).toBe('28 Des 2026');
+      expect(formatIndonesianDate('2026-01-05')).toBe('5 Jan 2026');
+      expect(formatIndonesianDate('2026-05-01')).toBe('1 Mei 2026');
+      expect(formatIndonesianDate('2026-08-17')).toBe('17 Agu 2026');
+    });
+
+    it('mengembalikan string asli bila format tanggal tidak valid', () => {
+      expect(formatIndonesianDate('2026-13-01')).toBe('2026-13-01');
+      expect(formatIndonesianDate('bukan-tanggal')).toBe('bukan-tanggal');
+    });
+  });
+
   describe('formatRupiah', () => {
-    it('memformat angka nominal rupiah dengan pemisah titik', () => {
+    it('memformat angka nominal rupiah dengan pemisah titik tanpa spasi setelah Rp', () => {
       expect(formatRupiah(25000)).toBe('Rp25.000');
       expect(formatRupiah(1500000)).toBe('Rp1.500.000');
       expect(formatRupiah(500)).toBe('Rp500');
       expect(formatRupiah(0)).toBe('Rp0');
-      expect(formatRupiah(-12500)).toBe('-Rp12.500');
+      expect(formatRupiah(-125000)).toBe('-Rp125.000');
     });
   });
 });

@@ -95,5 +95,6 @@ app/
     ├── hooks/                      # State machine alur terima struk -> OCR -> kirim
     ├── screens/                    # Layar awal & tampilan status pemrosesan struk
     ├── services/                   # OCR di HP, ekstraktor Share Intent, & klien POST /v1/struk
+    ├── theme/                      # Token warna, tipografi, spasi, radius, & gerak
     └── utils/                      # Format tanggal lokal, rupiah, & generator UUID v4
 ```

@@ -6,6 +6,13 @@ import {
   type ManualFallbackReason,
   type ReceiptFlowState,
 } from '../hooks/useReceiptShareFlow';
+import {
+  colors,
+  layout,
+  radii,
+  spacing,
+  typography,
+} from '../theme/tokens';
 import { ReceiptShareView } from './ReceiptShareView';
 
 interface HomeScreenProps {
@@ -54,7 +61,9 @@ export function HomeScreen({
                 envResult.ok ? styles.cardReady : styles.cardError,
               ]}
             >
-              <Text style={styles.cardLabel}>
+              <Text
+                style={envResult.ok ? styles.cardLabel : styles.cardErrorLabel}
+              >
                 {envResult.ok ? 'Alamat server' : 'Konfigurasi belum lengkap'}
               </Text>
               <Text
@@ -69,8 +78,8 @@ export function HomeScreen({
               <Text style={styles.cardLabel}>Bagikan struk QRIS</Text>
               <Text style={styles.guideText}>
                 Pilih Bagikan pada gambar struk pembayaran di HP lalu pilih
-                Strugo. Teks dibaca di HP dan gambar tidak pernah dikirim ke
-                server.
+                Strugo. Gambar struk tetap di HP kamu dan tidak pernah dikirim
+                ke server.
               </Text>
             </View>
           </>
@@ -83,61 +92,59 @@ export function HomeScreen({
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: '#F8FAFC',
+    backgroundColor: colors.canvas,
   },
   container: {
     flex: 1,
     justifyContent: 'center',
-    paddingHorizontal: 24,
+    paddingHorizontal: layout.screenMargin,
   },
   title: {
-    fontSize: 32,
-    fontWeight: '700',
-    color: '#0F172A',
-    marginBottom: 8,
+    ...typography.screenTitle,
+    color: colors.textPrimary,
+    marginBottom: spacing.xs,
   },
   subtitle: {
-    fontSize: 16,
-    lineHeight: 24,
-    color: '#475569',
-    marginBottom: 24,
+    ...typography.body,
+    color: colors.textSecondary,
+    marginBottom: spacing.xl,
   },
   card: {
-    borderRadius: 12,
-    borderWidth: 1,
-    padding: 16,
+    borderRadius: radii.card,
+    borderWidth: layout.hairline,
+    padding: spacing.lg,
   },
   cardReady: {
-    backgroundColor: '#FFFFFF',
-    borderColor: '#E2E8F0',
+    backgroundColor: colors.surface,
+    borderColor: colors.borderSubtle,
   },
   cardError: {
-    backgroundColor: '#FEF2F2',
-    borderColor: '#FECACA',
+    backgroundColor: colors.dangerSurface,
+    borderColor: colors.dangerBorder,
   },
   guideCard: {
-    marginTop: 12,
+    marginTop: spacing.md,
   },
   cardLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
-    color: '#64748B',
-    marginBottom: 6,
+    ...typography.caption,
+    color: colors.textMuted,
+    marginBottom: spacing.xs,
+  },
+  cardErrorLabel: {
+    ...typography.caption,
+    color: colors.dangerText,
+    marginBottom: spacing.xs,
   },
   cardValue: {
-    fontSize: 15,
-    color: '#0F172A',
+    ...typography.bodyStrong,
+    color: colors.textPrimary,
   },
   guideText: {
-    fontSize: 14,
-    lineHeight: 20,
-    color: '#475569',
+    ...typography.body,
+    color: colors.textSecondary,
   },
   cardErrorText: {
-    fontSize: 14,
-    lineHeight: 20,
-    color: '#991B1B',
+    ...typography.body,
+    color: colors.dangerText,
   },
 });

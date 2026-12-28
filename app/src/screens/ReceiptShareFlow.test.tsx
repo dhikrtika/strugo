@@ -145,11 +145,12 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
       simpan_walau_mirip: false,
     });
 
+    expect(screen.getByText('Pengeluaran tersimpan')).toBeTruthy();
     expect(screen.getByTestId('saved-merchant')).toHaveTextContent(
       'WARUNG BU SARI'
     );
     expect(screen.getByTestId('saved-nominal')).toHaveTextContent('Rp25.000');
-    expect(screen.getByTestId('saved-date')).toHaveTextContent('2026-12-28');
+    expect(screen.getByTestId('saved-date')).toHaveTextContent('28 Des 2026');
 
     expect(logSpy).not.toHaveBeenCalled();
     expect(infoSpy).not.toHaveBeenCalled();
@@ -211,11 +212,16 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
       expect(screen.getByTestId('receipt-duplicate')).toBeTruthy();
     });
 
+    expect(screen.getByText('Pengeluaran mirip sudah tercatat')).toBeTruthy();
+    expect(screen.getByTestId('duplicate-preview')).toBeTruthy();
     expect(screen.getByTestId('duplicate-merchant')).toHaveTextContent(
       'WARUNG BU SARI'
     );
     expect(screen.getByTestId('duplicate-nominal')).toHaveTextContent(
       'Rp25.000'
+    );
+    expect(screen.getByTestId('duplicate-date')).toHaveTextContent(
+      '28 Des 2026'
     );
 
     // Clear active share intent before dismissing so idle HomeScreen stays idle.

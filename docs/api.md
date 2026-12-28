@@ -1,6 +1,6 @@
 # Format data app dan server
 
-Status: usulan untuk dibahas berdua ([issue #1](https://github.com/dhikrtika/strugo/issues/1)). Semua contoh memakai data palsu.
+Status: disepakati berdua pada 28 Desember 2026 ([issue #1](https://github.com/dhikrtika/strugo/issues/1)). Semua contoh memakai data palsu.
 
 ## Aturan umum
 
@@ -20,6 +20,7 @@ Status: usulan untuk dibahas berdua ([issue #1](https://github.com/dhikrtika/str
 | `GET /v1/pengeluaran?bulan=YYYY-MM` | Daftar pengeluaran |
 | `POST /v1/pengeluaran` | Tambah manual |
 | `PATCH /v1/pengeluaran/{id}` | Edit |
+| `DELETE /v1/pengeluaran/{id}` | Hapus |
 | `PUT /v1/budget/{bulan}` | Isi atau ubah budget |
 | `GET /v1/ringkasan?bulan=YYYY-MM` | Budget, total, dan sisa |
 
@@ -194,6 +195,17 @@ Balasan 200, pengeluaran lengkap setelah diedit:
  "tanggal": "2026-12-28", "sumber": "manual", "dibuat_pada": "2026-12-28T06:02:10Z"}
 ```
 
+### `DELETE /v1/pengeluaran/{id}`
+
+Contoh: `DELETE /v1/pengeluaran/5e7c1d92-0b3f-4a68-8f21-d4a90b6c3e17`. Kiriman tanpa isi, hanya alamat di atas dan header `Authorization`. Balasan 204, tanpa isi.
+
+- App bertanya dulu ke pengguna sebelum mengirim permintaan ini.
+- Server hanya menghapus pengeluaran milik pengguna itu. Data terhapus permanen dan tidak bisa dikembalikan.
+- Jika `id` tidak ditemukan, milik orang lain, atau bukan UUID yang benar, balasannya 404 `tidak_ditemukan`. Tidak ada yang terhapus.
+- Jika koneksi putus, app boleh mengirim ulang. Jika balasan kiriman ulang itu 404, app menganggap datanya sudah terhapus.
+- `total` dan `sisa` tidak lagi menghitung pengeluaran yang dihapus. App memuat ulang daftar dan ringkasan.
+- `id_permintaan` milik pengeluaran itu ikut terhapus, jadi app tidak boleh mengirim ulang permintaan simpan yang lama.
+
 ## Budget, total, dan sisa
 
 ### `PUT /v1/budget/{bulan}`
@@ -244,7 +256,7 @@ Bentuk `error` selalu sama. `pesan` boleh langsung ditampilkan app. `isian` hany
 |---|---|---|---|
 | 401 | `login_google_gagal` | Token Google palsu atau kedaluwarsa | Tetap di layar login, tampilkan `pesan` |
 | 401 | `sesi_tidak_berlaku` | Token sesi tidak ada, salah, atau kedaluwarsa | Hapus token, buka layar login |
-| 404 | `tidak_ditemukan` | Data atau alamat tidak ada, atau data milik orang lain | Tampilkan `pesan`, muat ulang daftar |
+| 404 | `tidak_ditemukan` | Data atau alamat tidak ada, data milik orang lain, atau `id` bukan UUID yang benar | Tampilkan `pesan`, muat ulang daftar. Khusus kirim ulang hapus, anggap sudah terhapus |
 | 405 | `metode_tidak_didukung` | Metode HTTP salah | Tampilkan `pesan`, perbaiki kode app |
 | 409 | `mungkin_dobel` | Struk mirip data yang sudah ada | Tanya pengguna |
 | 422 | `nominal_tidak_terbaca` | Nominal di teks struk tidak terbaca atau di luar batas | Buka form isian |
@@ -254,14 +266,16 @@ Bentuk `error` selalu sama. `pesan` boleh langsung ditampilkan app. `isian` hany
 - Khusus `mungkin_dobel`, ada kolom tambahan `pengeluaran` di luar `error`. Contohnya ada di bagian struk yang sama.
 - Bentuk error bawaan FastAPI berbeda, jadi server wajib mengubahnya ke bentuk ini. Ini berlaku untuk 422, 404, 405, dan 500.
 - Error 422 bawaan FastAPI juga bisa memuat isi kiriman. Jangan pernah mengembalikan atau mencatat teks struk di error.
-- Tidak ada internet bukan error dari server. App membuat pesannya sendiri, lalu mencoba lagi dengan `id_permintaan` yang sama.
+- Tidak ada internet bukan error dari server. App membuat pesannya sendiri. Saat mencoba menyimpan lagi, pakai `id_permintaan` yang sama.
 - Jika balasan error bukan JSON atau `kode`-nya tidak dikenal, app menampilkan pesan umum.
 
-## Perlu dibahas berdua
+## Keputusan
 
-1. **Apakah versi 1 perlu hapus pengeluaran?** Belum ada di issue mana pun. Saran: ya, dengan `DELETE /v1/pengeluaran/{id}`. Tanpa itu, catatan yang salah simpan tidak bisa dibuang. Buat issue baru dulu.
-2. **Apakah budget terbawa ke bulan berikutnya?** Saran: ya, seperti usulan ini, supaya pengguna tidak mengisi ulang tiap bulan.
-3. **Apakah login 30 hari sudah pas?** Saran: ya untuk versi 1. Ubah kalau pengguna merasa terlalu sering login.
+Disepakati berdua pada 28 Desember 2026:
+
+- Hapus pengeluaran masuk versi 1 ([issue #15](https://github.com/dhikrtika/strugo/issues/15) dan [issue #16](https://github.com/dhikrtika/strugo/issues/16)).
+- Budget terbawa ke bulan berikutnya sampai diubah.
+- Login berlaku 30 hari.
 
 ## Mengubah dokumen ini
 

@@ -2,17 +2,25 @@ import {
   EnvConfigError,
   getEnv,
   parseApiUrl,
+  parseGoogleWebClientId,
   resolveEnv,
 } from './env';
 
 describe('env config', () => {
   const originalApiUrl = process.env.EXPO_PUBLIC_API_URL;
+  const originalGoogleWebClientId = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;
 
   afterEach(() => {
     if (originalApiUrl === undefined) {
       delete process.env.EXPO_PUBLIC_API_URL;
     } else {
       process.env.EXPO_PUBLIC_API_URL = originalApiUrl;
+    }
+
+    if (originalGoogleWebClientId === undefined) {
+      delete process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;
+    } else {
+      process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID = originalGoogleWebClientId;
     }
   });
 
@@ -44,12 +52,31 @@ describe('env config', () => {
 
   it('membaca EXPO_PUBLIC_API_URL dari process.env', () => {
     process.env.EXPO_PUBLIC_API_URL = 'https://api.strugo.example/';
+    delete process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;
 
     expect(getEnv()).toEqual({ apiUrl: 'https://api.strugo.example' });
   });
 
+  it('membaca EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID opsional dan menghapus spasi di tepi', () => {
+    expect(parseGoogleWebClientId(undefined)).toBeUndefined();
+    expect(parseGoogleWebClientId('   ')).toBeUndefined();
+    expect(
+      parseGoogleWebClientId('  12345-contoh.apps.googleusercontent.com  ')
+    ).toBe('12345-contoh.apps.googleusercontent.com');
+
+    process.env.EXPO_PUBLIC_API_URL = 'https://api.strugo.example';
+    process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID =
+      '  12345-contoh.apps.googleusercontent.com  ';
+
+    expect(getEnv()).toEqual({
+      apiUrl: 'https://api.strugo.example',
+      googleWebClientId: '12345-contoh.apps.googleusercontent.com',
+    });
+  });
+
   it('mengembalikan hasil terstruktur lewat resolveEnv', () => {
     process.env.EXPO_PUBLIC_API_URL = 'http://localhost:8000';
+    delete process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;
     expect(resolveEnv()).toEqual({
       ok: true,
       env: { apiUrl: 'http://localhost:8000' },

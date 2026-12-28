@@ -1,37 +1,57 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useShareIntent } from 'expo-share-intent';
 import {
   SafeAreaProvider,
+  SafeAreaView,
   initialWindowMetrics,
   type Metrics,
 } from 'react-native-safe-area-context';
 
 import { resolveEnv } from './src/config/env';
+import { useAuthSession } from './src/hooks/useAuthSession';
 import {
   useReceiptShareFlow,
   type ManualFallbackReason,
 } from './src/hooks/useReceiptShareFlow';
 import { HomeScreen } from './src/screens/HomeScreen';
+import { LoginScreen } from './src/screens/LoginScreen';
+import { type loginWithGoogle, type logoutSession } from './src/services/authApi';
+import { type GoogleSignInResult } from './src/services/googleAuth';
 import { type ImageTextExtractor } from './src/services/ocr';
 import {
   deleteCachedReceiptImage,
   type CachedReceiptCleanup,
 } from './src/services/receiptCache';
+import { type AuthSession } from './src/services/sessionStorage';
 import {
   extractAllSharedFileUris,
   extractSharedImage,
   getShareIntentFingerprint,
 } from './src/services/shareIntent';
 import { type submitReceiptText } from './src/services/strukApi';
+import { colors, layout, spacing, typography } from './src/theme/tokens';
 
 const FALLBACK_METRICS: Metrics = {
   frame: { x: 0, y: 0, width: 0, height: 0 },
   insets: { top: 0, left: 0, right: 0, bottom: 0 },
 };
 
+const INJECTED_SESSION_EXPIRY = '2099-01-01T00:00:00Z';
+
 export interface AppProps {
   readonly authToken?: string | null;
+  readonly loadStoredSession?: () => Promise<AuthSession | null>;
+  readonly saveStoredSession?: (session: AuthSession) => Promise<void>;
+  readonly clearStoredSession?: () => Promise<void>;
+  readonly signInGoogleAccount?: (options: {
+    readonly webClientId?: string;
+  }) => Promise<GoogleSignInResult>;
+  readonly signOutGoogleAccount?: () => Promise<void>;
+  readonly loginApi?: typeof loginWithGoogle;
+  readonly logoutApi?: typeof logoutSession;
+  readonly getNowMs?: () => number;
   readonly extractText?: ImageTextExtractor;
   readonly submitReceipt?: typeof submitReceiptText;
   readonly cleanupCachedImage?: CachedReceiptCleanup;
@@ -43,7 +63,15 @@ export interface AppProps {
 }
 
 export function StrugoApp({
-  authToken = null,
+  authToken,
+  loadStoredSession,
+  saveStoredSession,
+  clearStoredSession,
+  signInGoogleAccount,
+  signOutGoogleAccount,
+  loginApi,
+  logoutApi,
+  getNowMs,
   extractText,
   submitReceipt,
   cleanupCachedImage = deleteCachedReceiptImage,
@@ -54,6 +82,52 @@ export function StrugoApp({
   onOpenManualInput,
 }: AppProps = {}) {
   const envResult = resolveEnv();
+  const apiUrl = envResult.ok ? envResult.env.apiUrl : null;
+  const googleWebClientId = envResult.ok
+    ? envResult.env.googleWebClientId
+    : undefined;
+
+  const initialSession = useMemo<AuthSession | null | undefined>(() => {
+    if (authToken === undefined) {
+      return undefined;
+    }
+
+    const trimmed = authToken?.trim() ?? '';
+    if (trimmed.length === 0) {
+      return null;
+    }
+
+    return {
+      token: trimmed,
+      kedaluwarsa_pada: INJECTED_SESSION_EXPIRY,
+    };
+  }, [authToken]);
+
+  const auth = useAuthSession({
+    apiUrl,
+    googleWebClientId,
+    initialSession,
+    loadStoredSession,
+    saveStoredSession,
+    clearStoredSession,
+    signInGoogleAccount,
+    signOutGoogleAccount,
+    loginApi,
+    logoutApi,
+    getNowMs,
+  });
+
+  const {
+    status: authStatus,
+    session: authSession,
+    isSigningIn,
+    isSigningOut,
+    banner: authBanner,
+    signInWithGoogle,
+    signOut,
+    handleSessionExpired,
+  } = auth;
+
   const {
     hasShareIntent,
     shareIntent,
@@ -73,6 +147,14 @@ export function StrugoApp({
     cleanupCachedImageRef.current = cleanupCachedImage;
   }, [cleanupCachedImage]);
 
+  const handleReceiptSessionExpired = useCallback(
+    (message: string) => {
+      handleSessionExpired();
+      onSessionExpired?.(message);
+    },
+    [handleSessionExpired, onSessionExpired]
+  );
+
   const {
     state: receiptState,
     processSharedImage,
@@ -80,23 +162,33 @@ export function StrugoApp({
     cancelDuplicate,
     retry,
     reportUnsupportedShare,
-    reset,
+    reset: resetReceiptFlow,
   } = useReceiptShareFlow({
-    apiUrl: envResult.ok ? envResult.env.apiUrl : null,
-    authToken,
+    apiUrl,
+    authToken: authSession?.token ?? null,
     extractText,
     submitReceipt,
     cleanupCachedImage,
     createRequestId,
     getTodayLocalDate,
     requestTimeoutMs,
-    onSessionExpired,
+    onSessionExpired: handleReceiptSessionExpired,
     onOpenManualInput,
   });
 
   useEffect(() => {
+    if (authStatus === 'signed_in' && receiptState.status === 'auth_required') {
+      resetReceiptFlow();
+    }
+  }, [authStatus, receiptState.status, resetReceiptFlow]);
+
+  useEffect(() => {
     if (!hasShareIntent) {
       lastHandledShareFingerprintRef.current = null;
+      return;
+    }
+
+    if (authStatus === 'hydrating') {
       return;
     }
 
@@ -128,6 +220,7 @@ export function StrugoApp({
       reportUnsupportedShare();
     }
   }, [
+    authStatus,
     hasShareIntent,
     processSharedImage,
     reportUnsupportedShare,
@@ -136,7 +229,7 @@ export function StrugoApp({
   ]);
 
   useEffect(() => {
-    if (!shareIntentError) {
+    if (authStatus === 'hydrating' || !shareIntentError) {
       return;
     }
 
@@ -145,29 +238,78 @@ export function StrugoApp({
     reportUnsupportedShare(
       'Gagal menerima gambar dari menu Bagikan. Coba bagikan ulang gambar struk.'
     );
-  }, [reportUnsupportedShare, resetShareIntent, shareIntentError]);
+  }, [authStatus, reportUnsupportedShare, resetShareIntent, shareIntentError]);
+
+  const handleSignOut = useCallback(() => {
+    resetReceiptFlow();
+    void signOut();
+  }, [resetReceiptFlow, signOut]);
 
   return (
     <SafeAreaProvider initialMetrics={initialWindowMetrics ?? FALLBACK_METRICS}>
-      <HomeScreen
-        envResult={envResult}
-        receiptState={receiptState}
-        onConfirmDuplicate={(flowId) => {
-          void confirmDuplicate(flowId);
-        }}
-        onCancelDuplicate={(flowId) => {
-          cancelDuplicate(flowId);
-        }}
-        onRetryReceipt={(flowId) => {
-          void retry(flowId);
-        }}
-        onDismissReceipt={reset}
-        onManualInputPress={onOpenManualInput}
-      />
+      {authStatus === 'hydrating' ? (
+        <SafeAreaView style={styles.hydratingSafeArea}>
+          <View style={styles.hydratingContainer} testID="auth-hydrating">
+            <ActivityIndicator color={colors.accentPrimary} size="large" />
+            <Text style={styles.hydratingTitle}>Strugo</Text>
+          </View>
+        </SafeAreaView>
+      ) : authStatus === 'signed_in' ? (
+        <HomeScreen
+          envResult={envResult}
+          isSigningOut={isSigningOut}
+          onSignOut={handleSignOut}
+          receiptState={receiptState}
+          onConfirmDuplicate={(flowId) => {
+            void confirmDuplicate(flowId);
+          }}
+          onCancelDuplicate={(flowId) => {
+            cancelDuplicate(flowId);
+          }}
+          onRetryReceipt={(flowId) => {
+            void retry(flowId);
+          }}
+          onDismissReceipt={resetReceiptFlow}
+          onManualInputPress={onOpenManualInput}
+        />
+      ) : (
+        <LoginScreen
+          authNotice={
+            receiptState.status === 'auth_required' &&
+            authBanner?.kind !== 'session_expired'
+              ? receiptState.message
+              : null
+          }
+          banner={authBanner}
+          envResult={envResult}
+          isSigningIn={isSigningIn}
+          onSignInPress={() => {
+            void signInWithGoogle();
+          }}
+        />
+      )}
       <StatusBar style="dark" />
     </SafeAreaProvider>
   );
 }
+
+const styles = StyleSheet.create({
+  hydratingSafeArea: {
+    flex: 1,
+    backgroundColor: colors.canvas,
+  },
+  hydratingContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: layout.screenMargin,
+    gap: spacing.md,
+  },
+  hydratingTitle: {
+    ...typography.screenTitle,
+    color: colors.textPrimary,
+  },
+});
 
 export default function App() {
   return <StrugoApp />;

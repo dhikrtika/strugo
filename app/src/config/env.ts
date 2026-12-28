@@ -1,5 +1,6 @@
 export interface AppEnv {
   readonly apiUrl: string;
+  readonly googleWebClientId?: string;
 }
 
 export type EnvResult =
@@ -45,21 +46,38 @@ export function parseApiUrl(rawUrl: string | undefined): string {
   return trimmed.replace(/\/+$/, '');
 }
 
+export function parseGoogleWebClientId(
+  rawClientId: string | undefined
+): string | undefined {
+  const trimmed = rawClientId?.trim() ?? '';
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 export function getEnv(
-  rawApiUrl: string | undefined = process.env.EXPO_PUBLIC_API_URL
+  rawApiUrl: string | undefined = process.env.EXPO_PUBLIC_API_URL,
+  rawGoogleWebClientId:
+    | string
+    | undefined = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID
 ): AppEnv {
+  const apiUrl = parseApiUrl(rawApiUrl);
+  const googleWebClientId = parseGoogleWebClientId(rawGoogleWebClientId);
+
   return {
-    apiUrl: parseApiUrl(rawApiUrl),
+    apiUrl,
+    ...(googleWebClientId ? { googleWebClientId } : {}),
   };
 }
 
 export function resolveEnv(
-  rawApiUrl: string | undefined = process.env.EXPO_PUBLIC_API_URL
+  rawApiUrl: string | undefined = process.env.EXPO_PUBLIC_API_URL,
+  rawGoogleWebClientId:
+    | string
+    | undefined = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID
 ): EnvResult {
   try {
     return {
       ok: true,
-      env: getEnv(rawApiUrl),
+      env: getEnv(rawApiUrl, rawGoogleWebClientId),
     };
   } catch (error) {
     return {

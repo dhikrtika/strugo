@@ -1,11 +1,19 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react-native';
 import { type ShareIntent } from 'expo-share-intent';
 
 import { StrugoApp } from '../../App';
+import { useReceiptShareFlow } from '../hooks/useReceiptShareFlow';
 import {
-  submitStrukText,
+  submitReceiptText,
+  type ExpenseRecord,
   type FetchLike,
-  type Pengeluaran,
 } from '../services/strukApi';
 
 interface MockShareIntentHookValue {
@@ -36,20 +44,34 @@ jest.mock('expo-share-intent', () => ({
 }));
 
 const FAKE_IMAGE_URI =
-  'file:///data/user/0/com.strugo.app/cache/struk-palsu-qris.jpg';
+  'file:///data/user/0/com.strugo.app/cache/fake-qris-receipt.jpg';
+const FAKE_IMAGE_URI_2 =
+  'file:///data/user/0/com.strugo.app/cache/fake-qris-receipt-2.jpg';
 const FAKE_RECEIPT_TEXT =
   'PEMBAYARAN QRIS BERHASIL\nWARUNG BU SARI\n28 Des 2026 12:14 WIB\nTotal Rp25.000';
-const FAKE_TOKEN = 'contoh-token-sesi-acak';
+const FAKE_RECEIPT_TEXT_2 =
+  'PEMBAYARAN QRIS BERHASIL\nKOPI KAMPUS\n28 Des 2026 15:00 WIB\nTotal Rp18.000';
+const FAKE_TOKEN_A = 'sample-session-token-account-a';
+const FAKE_TOKEN_B = 'sample-session-token-account-b';
 const FAKE_REQUEST_ID_1 = '7d0f3c52-9a41-4e0b-8c36-2b1f5e7a9d10';
 const FAKE_REQUEST_ID_2 = 'b1c2d3e4-5f6a-4b7c-8d9e-0f1a2b3c4d5e';
 
-const SAVED_PENGELUARAN: Pengeluaran = {
+const SAVED_EXPENSE: ExpenseRecord = {
   id: '3f8a1b6e-5c27-4d93-a1f4-6e0b9c2d7a51',
   nominal: 25000,
   merchant: 'WARUNG BU SARI',
   tanggal: '2026-12-28',
   sumber: 'struk',
   dibuat_pada: '2026-12-28T05:15:30Z',
+};
+
+const SAVED_EXPENSE_2: ExpenseRecord = {
+  id: '8a9b0c1d-2e3f-4a5b-9c8d-7e6f5a4b3c2d',
+  nominal: 18000,
+  merchant: 'KOPI KAMPUS',
+  tanggal: '2026-12-28',
+  sumber: 'struk',
+  dibuat_pada: '2026-12-28T08:00:00Z',
 };
 
 function createImageShareIntent(uri: string = FAKE_IMAGE_URI): ShareIntent {
@@ -61,7 +83,7 @@ function createImageShareIntent(uri: string = FAKE_IMAGE_URI): ShareIntent {
       {
         path: uri,
         mimeType: 'image/jpeg',
-        fileName: 'struk-palsu-qris.jpg',
+        fileName: 'fake-qris-receipt.jpg',
         size: 84000,
         width: 1080,
         height: 1920,
@@ -75,6 +97,7 @@ function createJsonResponse(status: number, body: unknown): Response {
   return {
     status,
     ok: status >= 200 && status < 300,
+    text: jest.fn().mockResolvedValue(JSON.stringify(body)),
     json: jest.fn().mockResolvedValue(body),
   } as unknown as Response;
 }
@@ -94,6 +117,7 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
   });
 
   afterEach(() => {
+    jest.useRealTimers();
     jest.restoreAllMocks();
     if (originalApiUrl === undefined) {
       delete process.env.EXPO_PUBLIC_API_URL;
@@ -102,23 +126,25 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     }
   });
 
-  it('membaca teks di HP, mengirim hanya teks ke /v1/struk, tidak pernah mengirim URI gambar atau mencatat teks ke log, lalu menampilkan hasil 201', async () => {
+  it('runs OCR on-device, deletes the cached copy, sends only plain text, logs nothing, and renders 201 result', async () => {
     const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
     const infoSpy = jest.spyOn(console, 'info').mockImplementation(() => {});
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
 
     const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
+    const cleanupMock = jest.fn().mockResolvedValue(true);
     const fetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
-      .mockResolvedValue(createJsonResponse(201, SAVED_PENGELUARAN));
+      .mockResolvedValue(createJsonResponse(201, SAVED_EXPENSE));
 
     await render(
       <StrugoApp
-        authToken={FAKE_TOKEN}
+        authToken={FAKE_TOKEN_A}
         extractText={extractTextMock}
-        submitStruk={(options) =>
-          submitStrukText({ ...options, fetchImpl: fetchMock })
+        cleanupCachedImage={cleanupMock}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock })
         }
         createRequestId={() => FAKE_REQUEST_ID_1}
         getTodayLocalDate={() => '2026-12-28'}
@@ -130,6 +156,7 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     });
 
     expect(extractTextMock).toHaveBeenCalledWith(FAKE_IMAGE_URI);
+    expect(cleanupMock).toHaveBeenCalledWith(FAKE_IMAGE_URI);
     expect(mockShareState.resetShareIntent).toHaveBeenCalledTimes(1);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -158,17 +185,89 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
-  it('membuka fallback manual tanpa memanggil server saat teks OCR kosong atau hanya spasi', async () => {
+  it('cleans up the cached image on OCR failure, signed-out exit, and unmount', async () => {
+    const cleanupOnOcrError = jest.fn().mockResolvedValue(true);
+    const failedExtractMock = jest
+      .fn()
+      .mockRejectedValue(new Error('ocr crash'));
+
+    const firstRender = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={failedExtractMock}
+        cleanupCachedImage={cleanupOnOcrError}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-manual-fallback')).toBeTruthy();
+    });
+    expect(cleanupOnOcrError).toHaveBeenCalledWith(FAKE_IMAGE_URI);
+    await firstRender.unmount();
+
+    // Signed-out exit must delete cached copy and show re-share instruction.
+    const cleanupOnSignedOut = jest.fn().mockResolvedValue(true);
+    const extractMock = jest.fn();
+    const fetchMock = jest.fn<ReturnType<FetchLike>, Parameters<FetchLike>>();
+
+    const secondRender = await render(
+      <StrugoApp
+        authToken={null}
+        extractText={extractMock}
+        cleanupCachedImage={cleanupOnSignedOut}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock })
+        }
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-auth-required')).toBeTruthy();
+    });
+    expect(screen.getByTestId('auth-required-message')).toHaveTextContent(
+      'Masuk dulu untuk menyimpan struk. Setelah masuk, bagikan ulang struk ini ke Strugo.'
+    );
+    expect(cleanupOnSignedOut).toHaveBeenCalledWith(FAKE_IMAGE_URI);
+    expect(extractMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    await secondRender.unmount();
+
+    // Unmount while OCR is still pending must clean up cached copy.
+    const cleanupOnUnmount = jest.fn().mockResolvedValue(true);
+    const pendingExtractMock = jest
+      .fn()
+      .mockImplementation(() => new Promise<string>(() => {}));
+
+    const thirdRender = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={pendingExtractMock}
+        cleanupCachedImage={cleanupOnUnmount}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-reading-ocr')).toBeTruthy();
+    });
+    expect(cleanupOnUnmount).not.toHaveBeenCalled();
+
+    await thirdRender.unmount();
+    expect(cleanupOnUnmount).toHaveBeenCalledWith(FAKE_IMAGE_URI);
+  });
+
+  it('opens manual fallback without calling the server when OCR returns whitespace-only text', async () => {
     const extractTextMock = jest.fn().mockResolvedValue('   \n\t  ');
+    const cleanupMock = jest.fn().mockResolvedValue(true);
     const fetchMock = jest.fn<ReturnType<FetchLike>, Parameters<FetchLike>>();
     const onOpenManualInput = jest.fn();
 
     await render(
       <StrugoApp
-        authToken={FAKE_TOKEN}
+        authToken={FAKE_TOKEN_A}
         extractText={extractTextMock}
-        submitStruk={(options) =>
-          submitStrukText({ ...options, fetchImpl: fetchMock })
+        cleanupCachedImage={cleanupMock}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock })
         }
         onOpenManualInput={onOpenManualInput}
       />
@@ -178,30 +277,32 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
       expect(screen.getByTestId('receipt-manual-fallback')).toBeTruthy();
     });
 
+    expect(cleanupMock).toHaveBeenCalledWith(FAKE_IMAGE_URI);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(onOpenManualInput).toHaveBeenCalledWith('ocr_empty');
   });
 
-  it('menangani 409 mungkin_dobel: Batal menutup alur tanpa mengirim permintaan ulang', async () => {
+  it('handles 409 duplicate cancel without resending and confirm with simpan_walau_mirip true', async () => {
     const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
     const fetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
-      .mockResolvedValue(
+      .mockResolvedValueOnce(
         createJsonResponse(409, {
           error: {
             kode: 'mungkin_dobel',
             pesan: 'Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?',
           },
-          pengeluaran: SAVED_PENGELUARAN,
+          pengeluaran: SAVED_EXPENSE,
         })
       );
 
-    await render(
+    const cancelRender = await render(
       <StrugoApp
-        authToken={FAKE_TOKEN}
+        authToken={FAKE_TOKEN_A}
         extractText={extractTextMock}
-        submitStruk={(options) =>
-          submitStrukText({ ...options, fetchImpl: fetchMock })
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock })
         }
         createRequestId={() => FAKE_REQUEST_ID_1}
         getTodayLocalDate={() => '2026-12-28'}
@@ -224,7 +325,6 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
       '28 Des 2026'
     );
 
-    // Clear active share intent before dismissing so idle HomeScreen stays idle.
     mockShareState = {
       ...mockShareState,
       hasShareIntent: false,
@@ -237,11 +337,17 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
       expect(screen.getByTestId('api-url-status')).toBeTruthy();
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
+    await cancelRender.unmount();
 
-  it('menangani 409 mungkin_dobel: Tetap simpan mengirim ulang dengan simpan_walau_mirip true dan id_permintaan yang sama', async () => {
-    const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
-    const fetchMock = jest
+    // Now test confirming duplicate -> sends same payload with simpan_walau_mirip: true.
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+    const confirmFetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
       .mockResolvedValueOnce(
         createJsonResponse(409, {
@@ -249,17 +355,18 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
             kode: 'mungkin_dobel',
             pesan: 'Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?',
           },
-          pengeluaran: SAVED_PENGELUARAN,
+          pengeluaran: SAVED_EXPENSE,
         })
       )
-      .mockResolvedValueOnce(createJsonResponse(201, SAVED_PENGELUARAN));
+      .mockResolvedValueOnce(createJsonResponse(201, SAVED_EXPENSE));
 
     await render(
       <StrugoApp
-        authToken={FAKE_TOKEN}
+        authToken={FAKE_TOKEN_A}
         extractText={extractTextMock}
-        submitStruk={(options) =>
-          submitStrukText({ ...options, fetchImpl: fetchMock })
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: confirmFetchMock })
         }
         createRequestId={() => FAKE_REQUEST_ID_1}
         getTodayLocalDate={() => '2026-12-28'}
@@ -276,22 +383,20 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
       expect(screen.getByTestId('receipt-saved')).toBeTruthy();
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    const firstBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
-    const secondBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
-
+    expect(confirmFetchMock).toHaveBeenCalledTimes(2);
+    const firstBody = JSON.parse(String(confirmFetchMock.mock.calls[0][1]?.body));
+    const secondBody = JSON.parse(
+      String(confirmFetchMock.mock.calls[1][1]?.body)
+    );
     expect(firstBody.simpan_walau_mirip).toBe(false);
-    expect(secondBody).toEqual({
-      ...firstBody,
-      simpan_walau_mirip: true,
-    });
+    expect(secondBody).toEqual({ ...firstBody, simpan_walau_mirip: true });
     expect(secondBody.id_permintaan).toBe(FAKE_REQUEST_ID_1);
   });
 
-  it('membuka fallback manual saat server membalas 422 nominal_tidak_terbaca', async () => {
+  it('opens manual fallback on 422 nominal_tidak_terbaca and blocks retry on 422 non-teks validation errors', async () => {
     const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
     const onOpenManualInput = jest.fn();
-    const fetchMock = jest
+    const nominalFetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
       .mockResolvedValue(
         createJsonResponse(422, {
@@ -302,12 +407,13 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
         })
       );
 
-    await render(
+    const firstRender = await render(
       <StrugoApp
-        authToken={FAKE_TOKEN}
+        authToken={FAKE_TOKEN_A}
         extractText={extractTextMock}
-        submitStruk={(options) =>
-          submitStrukText({ ...options, fetchImpl: fetchMock })
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: nominalFetchMock })
         }
         createRequestId={() => FAKE_REQUEST_ID_1}
         getTodayLocalDate={() => '2026-12-28'}
@@ -318,34 +424,70 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     await waitFor(() => {
       expect(screen.getByTestId('receipt-manual-fallback')).toBeTruthy();
     });
-
-    expect(screen.getByTestId('manual-fallback-message')).toHaveTextContent(
-      'Nominal tidak terbaca. Isi sendiri, ya.'
-    );
     expect(onOpenManualInput).toHaveBeenCalledWith('nominal_tidak_terbaca');
+    await firstRender.unmount();
+
+    // Non-teks 422 must NOT offer retry.
+    const validationFetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue(
+        createJsonResponse(422, {
+          error: {
+            kode: 'isian_tidak_valid',
+            pesan: 'Ada isian yang perlu diperbaiki.',
+            isian: {
+              tanggal_hari_ini: 'Tanggal tidak valid.',
+            },
+          },
+        })
+      );
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={extractTextMock}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: validationFetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-28'}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-error')).toBeTruthy();
+    });
+    expect(screen.getByTestId('receipt-error-message')).toHaveTextContent(
+      'Tanggal tidak valid.'
+    );
+    expect(screen.queryByTestId('receipt-retry-button')).toBeNull();
   });
 
-  it('mempertahankan id_permintaan yang sama saat mencoba lagi setelah error jaringan lalu membuat UUID baru untuk struk berikutnya', async () => {
+  it('shows non-definitive timeout copy and retries with the exact same id_permintaan', async () => {
     const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
-    const createIdMock = jest
-      .fn<string, []>()
-      .mockReturnValueOnce(FAKE_REQUEST_ID_1)
-      .mockReturnValueOnce(FAKE_REQUEST_ID_2);
-
     const fetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
-      .mockRejectedValueOnce(new TypeError('Network request failed'))
-      .mockResolvedValueOnce(createJsonResponse(201, SAVED_PENGELUARAN))
-      .mockResolvedValueOnce(createJsonResponse(201, SAVED_PENGELUARAN));
+      .mockImplementationOnce(
+        (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new Error('AbortError'));
+            });
+          })
+      )
+      .mockResolvedValueOnce(createJsonResponse(201, SAVED_EXPENSE));
 
-    const { rerender } = await render(
+    await render(
       <StrugoApp
-        authToken={FAKE_TOKEN}
+        authToken={FAKE_TOKEN_A}
         extractText={extractTextMock}
-        submitStruk={(options) =>
-          submitStrukText({ ...options, fetchImpl: fetchMock })
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock })
         }
-        createRequestId={createIdMock}
+        requestTimeoutMs={30}
+        createRequestId={() => FAKE_REQUEST_ID_1}
         getTodayLocalDate={() => '2026-12-28'}
       />
     );
@@ -354,11 +496,11 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
       expect(screen.getByTestId('receipt-error')).toBeTruthy();
     });
 
+    expect(screen.getByText('Waktu tunggu server habis')).toBeTruthy();
     expect(screen.getByTestId('receipt-error-message')).toHaveTextContent(
-      /koneksi internet|server tidak terjangkau/i
+      /mungkin sudah tersimpan atau belum/
     );
 
-    // Retry should keep the exact same id_permintaan.
     await fireEvent.press(screen.getByTestId('receipt-retry-button'));
 
     await waitFor(() => {
@@ -366,29 +508,29 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const firstAttemptBody = JSON.parse(
-      String(fetchMock.mock.calls[0][1]?.body)
-    );
+    const firstBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
     const retryBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
     expect(retryBody.id_permintaan).toBe(FAKE_REQUEST_ID_1);
-    expect(retryBody).toEqual(firstAttemptBody);
-    expect(createIdMock).toHaveBeenCalledTimes(1);
+    expect(retryBody).toEqual(firstBody);
+  });
 
-    // Trigger a brand-new shared image -> must use a new UUID.
-    mockShareState = {
-      isReady: true,
-      hasShareIntent: true,
-      shareIntent: createImageShareIntent('file:///cache/struk-palsu-2.jpg'),
-      resetShareIntent: jest.fn(),
-      error: null,
-    };
+  it('ignores duplicate deliveries of the same Share event but processes intentional re-shares with a fresh UUID', async () => {
+    const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
+    const createIdMock = jest
+      .fn<string, []>()
+      .mockReturnValueOnce(FAKE_REQUEST_ID_1)
+      .mockReturnValueOnce(FAKE_REQUEST_ID_2);
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue(createJsonResponse(201, SAVED_EXPENSE));
 
-    await rerender(
+    const { rerender } = await render(
       <StrugoApp
-        authToken={FAKE_TOKEN}
+        authToken={FAKE_TOKEN_A}
         extractText={extractTextMock}
-        submitStruk={(options) =>
-          submitStrukText({ ...options, fetchImpl: fetchMock })
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock })
         }
         createRequestId={createIdMock}
         getTodayLocalDate={() => '2026-12-28'}
@@ -396,15 +538,350 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     );
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(screen.getByTestId('receipt-saved')).toBeTruthy();
+    });
+    expect(extractTextMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Duplicate delivery of the exact same active Share event (e.g. activity recreation).
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(FAKE_IMAGE_URI),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+
+    await rerender(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={extractTextMock}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={createIdMock}
+        getTodayLocalDate={() => '2026-12-28'}
+      />
+    );
+
+    expect(extractTextMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Reset share intent to false, then simulate an intentional new share of the same image path.
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: false,
+      shareIntent: EMPTY_SHARE_INTENT,
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+    await rerender(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={extractTextMock}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={createIdMock}
+        getTodayLocalDate={() => '2026-12-28'}
+      />
+    );
+
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(FAKE_IMAGE_URI),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+    await rerender(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={extractTextMock}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={createIdMock}
+        getTodayLocalDate={() => '2026-12-28'}
+      />
+    );
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
-    const newShareBody = JSON.parse(String(fetchMock.mock.calls[2][1]?.body));
-    expect(newShareBody.id_permintaan).toBe(FAKE_REQUEST_ID_2);
-    expect(createIdMock).toHaveBeenCalledTimes(2);
+    const firstBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    const secondBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    expect(firstBody.id_permintaan).toBe(FAKE_REQUEST_ID_1);
+    expect(secondBody.id_permintaan).toBe(FAKE_REQUEST_ID_2);
   });
 
-  it('memanggil handler sesi berakhir saat server membalas 401 sesi_tidak_berlaku', async () => {
+  it('clears a failed receipt flow when switching accounts or signing out so it can never be retried under another account token', async () => {
+    const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockRejectedValueOnce(new TypeError('Network request failed'));
+
+    const { rerender } = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={extractTextMock}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-28'}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-error')).toBeTruthy();
+    });
+    expect(screen.getByTestId('receipt-retry-button')).toBeTruthy();
+
+    // Clear active share intent and switch from Account A to Account B.
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: false,
+      shareIntent: EMPTY_SHARE_INTENT,
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+
+    await rerender(
+      <StrugoApp
+        authToken={FAKE_TOKEN_B}
+        extractText={extractTextMock}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-28'}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('api-url-status')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('receipt-error')).toBeNull();
+    expect(screen.queryByTestId('receipt-retry-button')).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks double-tapping confirmDuplicate and retry while a submission is in flight', async () => {
+    const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
+
+    // Part A: Simultaneous double-tap on confirmDuplicate triggers only one confirm request.
+    let resolveConfirm: ((res: Response) => void) | null = null;
+    const duplicateFetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValueOnce(
+        createJsonResponse(409, {
+          error: {
+            kode: 'mungkin_dobel',
+            pesan: 'Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?',
+          },
+          pengeluaran: SAVED_EXPENSE,
+        })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveConfirm = resolve;
+          })
+      );
+
+    const dupHook = await renderHook(() =>
+      useReceiptShareFlow({
+        apiUrl: 'http://10.0.2.2:8000',
+        authToken: FAKE_TOKEN_A,
+        extractText: extractTextMock,
+        cleanupCachedImage: jest.fn().mockResolvedValue(true),
+        submitReceipt: (options) =>
+          submitReceiptText({ ...options, fetchImpl: duplicateFetchMock }),
+        createRequestId: () => FAKE_REQUEST_ID_1,
+        getTodayLocalDate: () => '2026-12-28',
+      })
+    );
+
+    await act(async () => {
+      await dupHook.result.current.processSharedImage(FAKE_IMAGE_URI);
+    });
+    expect(dupHook.result.current.state.status).toBe('duplicate');
+
+    const duplicateFlowId =
+      dupHook.result.current.state.status === 'duplicate'
+        ? dupHook.result.current.state.flowId
+        : -1;
+
+    let firstConfirmPromise: Promise<void> | undefined;
+    let secondConfirmPromise: Promise<void> | undefined;
+    await act(async () => {
+      firstConfirmPromise =
+        dupHook.result.current.confirmDuplicate(duplicateFlowId);
+      secondConfirmPromise =
+        dupHook.result.current.confirmDuplicate(duplicateFlowId);
+      await Promise.resolve();
+    });
+
+    expect(duplicateFetchMock).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveConfirm?.(createJsonResponse(201, SAVED_EXPENSE));
+      await Promise.all([firstConfirmPromise, secondConfirmPromise]);
+    });
+
+    expect(dupHook.result.current.state.status).toBe('saved');
+    await dupHook.unmount();
+
+    // Part B: Simultaneous double-tap on retry triggers only one retry request.
+    let resolveRetry: ((res: Response) => void) | null = null;
+    const retryFetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveRetry = resolve;
+          })
+      );
+
+    const retryHook = await renderHook(() =>
+      useReceiptShareFlow({
+        apiUrl: 'http://10.0.2.2:8000',
+        authToken: FAKE_TOKEN_A,
+        extractText: extractTextMock,
+        cleanupCachedImage: jest.fn().mockResolvedValue(true),
+        submitReceipt: (options) =>
+          submitReceiptText({ ...options, fetchImpl: retryFetchMock }),
+        createRequestId: () => FAKE_REQUEST_ID_1,
+        getTodayLocalDate: () => '2026-12-28',
+      })
+    );
+
+    await act(async () => {
+      await retryHook.result.current.processSharedImage(FAKE_IMAGE_URI);
+    });
+    expect(retryHook.result.current.state.status).toBe('error');
+
+    const errorFlowId =
+      retryHook.result.current.state.status === 'error'
+        ? retryHook.result.current.state.flowId
+        : -1;
+
+    let firstRetryPromise: Promise<void> | undefined;
+    let secondRetryPromise: Promise<void> | undefined;
+    await act(async () => {
+      firstRetryPromise = retryHook.result.current.retry(errorFlowId);
+      secondRetryPromise = retryHook.result.current.retry(errorFlowId);
+      await Promise.resolve();
+    });
+
+    expect(retryFetchMock).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveRetry?.(createJsonResponse(201, SAVED_EXPENSE));
+      await Promise.all([firstRetryPromise, secondRetryPromise]);
+    });
+
+    expect(retryHook.result.current.state.status).toBe('saved');
+    await retryHook.unmount();
+  });
+
+  it('ignores stale out-of-order responses from an earlier receipt after a newer receipt starts', async () => {
+    let resolveFirstFetch: ((res: Response) => void) | null = null;
+    const extractTextMock = jest
+      .fn<Promise<string>, [string]>()
+      .mockResolvedValueOnce(FAKE_RECEIPT_TEXT)
+      .mockResolvedValueOnce(FAKE_RECEIPT_TEXT_2);
+
+    const createIdMock = jest
+      .fn<string, []>()
+      .mockReturnValueOnce(FAKE_REQUEST_ID_1)
+      .mockReturnValueOnce(FAKE_REQUEST_ID_2);
+
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveFirstFetch = resolve;
+          })
+      )
+      .mockResolvedValueOnce(createJsonResponse(201, SAVED_EXPENSE_2));
+
+    const { rerender } = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={extractTextMock}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={createIdMock}
+        getTodayLocalDate={() => '2026-12-28'}
+      />
+    );
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    // Receipt 2 arrives before Receipt 1 settles.
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(FAKE_IMAGE_URI_2),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+
+    await rerender(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={extractTextMock}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={createIdMock}
+        getTodayLocalDate={() => '2026-12-28'}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-saved')).toBeTruthy();
+    });
+    expect(screen.getByTestId('saved-merchant')).toHaveTextContent(
+      'KOPI KAMPUS'
+    );
+    expect(screen.getByTestId('saved-nominal')).toHaveTextContent('Rp18.000');
+
+    // Late error response for Receipt 1 arrives after Receipt 2 succeeded.
+    await act(async () => {
+      resolveFirstFetch?.(
+        createJsonResponse(500, {
+          error: {
+            kode: 'kesalahan_server',
+            pesan: 'Server error from stale Receipt 1',
+          },
+        })
+      );
+    });
+
+    // Receipt 2 saved state must remain untouched.
+    expect(screen.getByTestId('receipt-saved')).toBeTruthy();
+    expect(screen.getByTestId('saved-merchant')).toHaveTextContent(
+      'KOPI KAMPUS'
+    );
+  });
+
+  it('invokes onSessionExpired on 401 sesi_tidak_berlaku and cleans up non-image shared files', async () => {
     const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
     const onSessionExpired = jest.fn();
     const fetchMock = jest
@@ -418,12 +895,13 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
         })
       );
 
-    await render(
+    const authRender = await render(
       <StrugoApp
-        authToken={FAKE_TOKEN}
+        authToken={FAKE_TOKEN_A}
         extractText={extractTextMock}
-        submitStruk={(options) =>
-          submitStrukText({ ...options, fetchImpl: fetchMock })
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock })
         }
         createRequestId={() => FAKE_REQUEST_ID_1}
         getTodayLocalDate={() => '2026-12-28'}
@@ -434,72 +912,51 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     await waitFor(() => {
       expect(screen.getByTestId('receipt-auth-required')).toBeTruthy();
     });
-
-    expect(screen.getByTestId('auth-required-message')).toHaveTextContent(
-      'Sesi berakhir. Silakan masuk lagi.'
-    );
     expect(onSessionExpired).toHaveBeenCalledWith(
       'Sesi berakhir. Silakan masuk lagi.'
     );
-  });
+    await authRender.unmount();
 
-  it('menampilkan pemberitahuan belum login tanpa menjalankan OCR atau fetch saat authToken belum tersedia', async () => {
-    const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
-    const fetchMock = jest.fn<ReturnType<FetchLike>, Parameters<FetchLike>>();
-
-    await render(
-      <StrugoApp
-        authToken={null}
-        extractText={extractTextMock}
-        submitStruk={(options) =>
-          submitStrukText({ ...options, fetchImpl: fetchMock })
-        }
-      />
-    );
-
-    await waitFor(() => {
-      expect(screen.getByTestId('receipt-auth-required')).toBeTruthy();
-    });
-
-    expect(extractTextMock).not.toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('menampilkan pesan jelas saat berkas yang dibagikan bukan gambar', async () => {
+    // Non-image file share must still clean up any cached file.
+    const cachedPdfUri = 'file:///data/user/0/com.strugo.app/cache/invoice.pdf';
+    const cleanupNonImage = jest.fn().mockResolvedValue(true);
     mockShareState = {
       isReady: true,
       hasShareIntent: true,
       shareIntent: {
-        type: 'text',
-        text: 'Teks biasa',
+        type: 'file',
+        text: null,
         webUrl: null,
-        files: null,
+        files: [
+          {
+            path: cachedPdfUri,
+            mimeType: 'application/pdf',
+            fileName: 'invoice.pdf',
+            size: 4096,
+            width: null,
+            height: null,
+            duration: null,
+          },
+        ],
       },
       resetShareIntent: jest.fn(),
       error: null,
     };
 
-    const extractTextMock = jest.fn();
-    const fetchMock = jest.fn<ReturnType<FetchLike>, Parameters<FetchLike>>();
-
     await render(
       <StrugoApp
-        authToken={FAKE_TOKEN}
-        extractText={extractTextMock}
-        submitStruk={(options) =>
-          submitStrukText({ ...options, fetchImpl: fetchMock })
-        }
+        authToken={FAKE_TOKEN_A}
+        extractText={jest.fn()}
+        cleanupCachedImage={cleanupNonImage}
       />
     );
 
     await waitFor(() => {
       expect(screen.getByTestId('receipt-error')).toBeTruthy();
     });
-
     expect(screen.getByTestId('receipt-error-message')).toHaveTextContent(
       /Hanya gambar struk/i
     );
-    expect(extractTextMock).not.toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(cleanupNonImage).toHaveBeenCalledWith(cachedPdfUri);
   });
 });

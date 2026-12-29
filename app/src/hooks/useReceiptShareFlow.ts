@@ -7,9 +7,14 @@ import {
   type ImageTextExtractor,
 } from '../services/ocr';
 import {
-  submitStrukText,
-  type Pengeluaran,
-  type SubmitStrukPayload,
+  deleteCachedReceiptImage,
+  type CachedReceiptCleanup,
+} from '../services/receiptCache';
+import {
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  submitReceiptText,
+  type ExpenseRecord,
+  type SubmitReceiptPayload,
 } from '../services/strukApi';
 import { formatLocalDate } from '../utils/date';
 import { createRequestId as defaultCreateRequestId } from '../utils/uuid';
@@ -22,46 +27,62 @@ export type ManualFallbackReason =
 
 export type ReceiptFlowErrorKind =
   | 'network'
+  | 'timeout'
   | 'server'
+  | 'validation'
   | 'config'
   | 'ocr_unsupported'
   | 'unsupported_share';
 
 export type ReceiptFlowState =
   | { readonly status: 'idle' }
-  | { readonly status: 'reading_ocr' }
-  | { readonly status: 'submitting'; readonly idPermintaan: string }
-  | { readonly status: 'saved'; readonly pengeluaran: Pengeluaran }
+  | { readonly status: 'reading_ocr'; readonly flowId: number }
+  | {
+      readonly status: 'submitting';
+      readonly flowId: number;
+      readonly requestId: string;
+    }
+  | {
+      readonly status: 'saved';
+      readonly flowId: number;
+      readonly expense: ExpenseRecord;
+    }
   | {
       readonly status: 'duplicate';
-      readonly pesan: string;
-      readonly existingPengeluaran: Pengeluaran;
-      readonly idPermintaan: string;
+      readonly flowId: number;
+      readonly message: string;
+      readonly existingExpense: ExpenseRecord;
+      readonly requestId: string;
     }
   | {
       readonly status: 'manual_fallback';
+      readonly flowId: number;
       readonly reason: ManualFallbackReason;
-      readonly pesan: string;
+      readonly message: string;
     }
   | {
       readonly status: 'auth_required';
-      readonly pesan: string;
+      readonly flowId: number;
+      readonly message: string;
     }
   | {
       readonly status: 'error';
+      readonly flowId: number;
       readonly kind: ReceiptFlowErrorKind;
-      readonly pesan: string;
+      readonly message: string;
       readonly canRetry: boolean;
-      readonly idPermintaan?: string;
+      readonly requestId?: string;
     };
 
 export interface UseReceiptShareFlowOptions {
   readonly apiUrl: string | null;
   readonly authToken: string | null;
   readonly extractText?: ImageTextExtractor;
-  readonly submitStruk?: typeof submitStrukText;
+  readonly submitReceipt?: typeof submitReceiptText;
+  readonly cleanupCachedImage?: CachedReceiptCleanup;
   readonly createRequestId?: () => string;
   readonly getTodayLocalDate?: () => string;
+  readonly requestTimeoutMs?: number;
   readonly onSessionExpired?: (message: string) => void;
   readonly onOpenManualInput?: (reason: ManualFallbackReason) => void;
 }
@@ -69,15 +90,15 @@ export interface UseReceiptShareFlowOptions {
 export interface ReceiptShareFlowController {
   readonly state: ReceiptFlowState;
   readonly processSharedImage: (imageUri: string) => Promise<void>;
-  readonly confirmDuplicate: () => Promise<void>;
+  readonly confirmDuplicate: (expectedFlowId?: number) => Promise<void>;
   readonly cancelDuplicate: () => void;
-  readonly retry: () => Promise<void>;
+  readonly retry: (expectedFlowId?: number) => Promise<void>;
   readonly reportUnsupportedShare: (message?: string) => void;
   readonly reset: () => void;
 }
 
 const DEFAULT_AUTH_REQUIRED_MESSAGE =
-  'Kamu belum masuk ke akun Strugo. Masuk dengan Google terlebih dahulu untuk mencatat struk.';
+  'Masuk dulu untuk menyimpan struk. Setelah masuk, bagikan ulang struk ini ke Strugo.';
 const DEFAULT_CONFIG_ERROR_MESSAGE =
   'Alamat server belum diatur. Lengkapi EXPO_PUBLIC_API_URL terlebih dahulu.';
 const DEFAULT_OCR_EMPTY_MESSAGE =
@@ -91,273 +112,471 @@ export function useReceiptShareFlow({
   apiUrl,
   authToken,
   extractText = extractTextFromImage,
-  submitStruk = submitStrukText,
+  submitReceipt = submitReceiptText,
+  cleanupCachedImage = deleteCachedReceiptImage,
   createRequestId = defaultCreateRequestId,
   getTodayLocalDate = formatLocalDate,
+  requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   onSessionExpired,
   onOpenManualInput,
 }: UseReceiptShareFlowOptions): ReceiptShareFlowController {
   const [state, setState] = useState<ReceiptFlowState>({ status: 'idle' });
-  const pendingSubmissionRef = useRef<SubmitStrukPayload | null>(null);
-  const runIdRef = useRef(0);
+  const currentStateRef = useRef<ReceiptFlowState>({ status: 'idle' });
+  const pendingSubmissionRef = useRef<SubmitReceiptPayload | null>(null);
+  const activeImageUriRef = useRef<string | null>(null);
+  const inFlightImageUriRef = useRef<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const isSubmittingRef = useRef(false);
+  const flowIdRef = useRef(0);
   const mountedRef = useRef(true);
+
+  const normalizedAuthToken = authToken?.trim() || null;
+  const previousAuthTokenRef = useRef<string | null>(normalizedAuthToken);
+  const cleanupCachedImageRef = useRef(cleanupCachedImage);
+
+  useEffect(() => {
+    cleanupCachedImageRef.current = cleanupCachedImage;
+  }, [cleanupCachedImage]);
+
+  const commitState = useCallback((nextState: ReceiptFlowState) => {
+    currentStateRef.current = nextState;
+    setState(nextState);
+  }, []);
+
+  const cleanupActiveImage = useCallback(() => {
+    const activeUri = activeImageUriRef.current;
+    if (activeUri) {
+      activeImageUriRef.current = null;
+      void cleanupCachedImageRef.current(activeUri);
+    }
+  }, []);
+
+  const abortInFlightRequest = useCallback(() => {
+    const controller = abortControllerRef.current;
+    if (controller) {
+      abortControllerRef.current = null;
+      controller.abort();
+    }
+  }, []);
+
+  const discardPendingSubmission = useCallback(() => {
+    pendingSubmissionRef.current = null;
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      pendingSubmissionRef.current = null;
+      flowIdRef.current += 1;
+      isSubmittingRef.current = false;
+      inFlightImageUriRef.current = null;
+      abortInFlightRequest();
+      discardPendingSubmission();
+      cleanupActiveImage();
     };
-  }, []);
+  }, [abortInFlightRequest, cleanupActiveImage, discardPendingSubmission]);
 
-  const discardPendingText = useCallback(() => {
-    pendingSubmissionRef.current = null;
-  }, []);
+  // Clear all flow state, abort in-flight requests, and discard pending receipt text
+  // whenever the authenticated session changes (sign-out or account switch).
+  useEffect(() => {
+    if (previousAuthTokenRef.current === normalizedAuthToken) {
+      return;
+    }
+
+    previousAuthTokenRef.current = normalizedAuthToken;
+    flowIdRef.current += 1;
+    isSubmittingRef.current = false;
+    inFlightImageUriRef.current = null;
+    abortInFlightRequest();
+    discardPendingSubmission();
+    cleanupActiveImage();
+    commitState({ status: 'idle' });
+  }, [
+    abortInFlightRequest,
+    cleanupActiveImage,
+    commitState,
+    discardPendingSubmission,
+    normalizedAuthToken,
+  ]);
 
   const sendPayload = useCallback(
-    async (payload: SubmitStrukPayload, runId: number) => {
+    async (payload: SubmitReceiptPayload, flowId: number) => {
       const normalizedApiUrl = apiUrl?.trim() ?? '';
       if (!normalizedApiUrl) {
-        discardPendingText();
-        if (mountedRef.current && runId === runIdRef.current) {
-          setState({
+        isSubmittingRef.current = false;
+        inFlightImageUriRef.current = null;
+        discardPendingSubmission();
+        if (mountedRef.current && flowId === flowIdRef.current) {
+          commitState({
             status: 'error',
+            flowId,
             kind: 'config',
-            pesan: DEFAULT_CONFIG_ERROR_MESSAGE,
+            message: DEFAULT_CONFIG_ERROR_MESSAGE,
             canRetry: false,
           });
         }
         return;
       }
 
-      const normalizedToken = authToken?.trim() ?? '';
-      if (!normalizedToken) {
-        discardPendingText();
-        if (mountedRef.current && runId === runIdRef.current) {
-          setState({
+      if (!normalizedAuthToken) {
+        isSubmittingRef.current = false;
+        inFlightImageUriRef.current = null;
+        discardPendingSubmission();
+        if (mountedRef.current && flowId === flowIdRef.current) {
+          commitState({
             status: 'auth_required',
-            pesan: DEFAULT_AUTH_REQUIRED_MESSAGE,
+            flowId,
+            message: DEFAULT_AUTH_REQUIRED_MESSAGE,
           });
         }
         return;
       }
 
+      abortInFlightRequest();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      isSubmittingRef.current = true;
       pendingSubmissionRef.current = payload;
-      if (mountedRef.current && runId === runIdRef.current) {
-        setState({
+
+      if (mountedRef.current && flowId === flowIdRef.current) {
+        commitState({
           status: 'submitting',
-          idPermintaan: payload.id_permintaan,
+          flowId,
+          requestId: payload.id_permintaan,
         });
       }
 
-      const result = await submitStruk({
-        apiUrl: normalizedApiUrl,
-        authToken: normalizedToken,
-        payload,
-      });
+      try {
+        const result = await submitReceipt({
+          apiUrl: normalizedApiUrl,
+          authToken: normalizedAuthToken,
+          payload,
+          timeoutMs: requestTimeoutMs,
+          signal: controller.signal,
+        });
 
-      if (!mountedRef.current || runId !== runIdRef.current) {
-        return;
-      }
-
-      switch (result.kind) {
-        case 'saved':
-          discardPendingText();
-          setState({
-            status: 'saved',
-            pengeluaran: result.pengeluaran,
-          });
+        if (!mountedRef.current || flowId !== flowIdRef.current) {
           return;
+        }
 
-        case 'duplicate':
-          setState({
-            status: 'duplicate',
-            pesan: result.pesan,
-            existingPengeluaran: result.pengeluaran,
-            idPermintaan: payload.id_permintaan,
-          });
-          return;
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+        isSubmittingRef.current = false;
+        inFlightImageUriRef.current = null;
 
-        case 'manual_fallback':
-          discardPendingText();
-          setState({
-            status: 'manual_fallback',
-            reason: result.kode,
-            pesan: result.pesan,
-          });
-          onOpenManualInput?.(result.kode);
-          return;
+        switch (result.kind) {
+          case 'aborted':
+            return;
 
-        case 'session_expired':
-          discardPendingText();
-          setState({
-            status: 'auth_required',
-            pesan: result.pesan,
-          });
-          onSessionExpired?.(result.pesan);
-          return;
+          case 'saved':
+            discardPendingSubmission();
+            commitState({
+              status: 'saved',
+              flowId,
+              expense: result.expense,
+            });
+            return;
 
-        case 'network_error':
-          setState({
-            status: 'error',
-            kind: 'network',
-            pesan: result.pesan,
-            canRetry: true,
-            idPermintaan: payload.id_permintaan,
-          });
-          return;
+          case 'duplicate':
+            commitState({
+              status: 'duplicate',
+              flowId,
+              message: result.message,
+              existingExpense: result.expense,
+              requestId: payload.id_permintaan,
+            });
+            return;
 
-        case 'server_error':
-          setState({
-            status: 'error',
-            kind: 'server',
-            pesan: result.pesan,
-            canRetry: true,
-            idPermintaan: payload.id_permintaan,
-          });
-          return;
+          case 'manual_fallback':
+            discardPendingSubmission();
+            commitState({
+              status: 'manual_fallback',
+              flowId,
+              reason: result.code,
+              message: result.message,
+            });
+            onOpenManualInput?.(result.code);
+            return;
+
+          case 'validation_error':
+            discardPendingSubmission();
+            commitState({
+              status: 'error',
+              flowId,
+              kind: 'validation',
+              message: result.message,
+              canRetry: false,
+            });
+            return;
+
+          case 'session_expired':
+            discardPendingSubmission();
+            commitState({
+              status: 'auth_required',
+              flowId,
+              message: result.message,
+            });
+            onSessionExpired?.(result.message);
+            return;
+
+          case 'timeout':
+            commitState({
+              status: 'error',
+              flowId,
+              kind: 'timeout',
+              message: result.message,
+              canRetry: true,
+              requestId: payload.id_permintaan,
+            });
+            return;
+
+          case 'network_error':
+            commitState({
+              status: 'error',
+              flowId,
+              kind: 'network',
+              message: result.message,
+              canRetry: true,
+              requestId: payload.id_permintaan,
+            });
+            return;
+
+          case 'server_error':
+            if (!result.retryable) {
+              discardPendingSubmission();
+            }
+            commitState({
+              status: 'error',
+              flowId,
+              kind: 'server',
+              message: result.message,
+              canRetry: result.retryable,
+              ...(result.retryable
+                ? { requestId: payload.id_permintaan }
+                : {}),
+            });
+            return;
+        }
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+        if (flowId === flowIdRef.current) {
+          isSubmittingRef.current = false;
+          inFlightImageUriRef.current = null;
+        }
       }
     },
     [
+      abortInFlightRequest,
       apiUrl,
-      authToken,
-      discardPendingText,
+      commitState,
+      discardPendingSubmission,
+      normalizedAuthToken,
       onOpenManualInput,
       onSessionExpired,
-      submitStruk,
+      requestTimeoutMs,
+      submitReceipt,
     ]
   );
 
   const processSharedImage = useCallback(
     async (imageUri: string) => {
-      const runId = runIdRef.current + 1;
-      runIdRef.current = runId;
-      discardPendingText();
+      const trimmedUri = imageUri.trim();
+      const activeStatus = currentStateRef.current.status;
+      if (
+        trimmedUri.length > 0 &&
+        inFlightImageUriRef.current === trimmedUri &&
+        (activeStatus === 'reading_ocr' || activeStatus === 'submitting')
+      ) {
+        return;
+      }
+
+      const flowId = flowIdRef.current + 1;
+      flowIdRef.current = flowId;
+      isSubmittingRef.current = false;
+      abortInFlightRequest();
+      discardPendingSubmission();
+      cleanupActiveImage();
 
       const normalizedApiUrl = apiUrl?.trim() ?? '';
       if (!normalizedApiUrl) {
-        setState({
+        inFlightImageUriRef.current = null;
+        if (trimmedUri) {
+          void cleanupCachedImageRef.current(trimmedUri);
+        }
+        commitState({
           status: 'error',
+          flowId,
           kind: 'config',
-          pesan: DEFAULT_CONFIG_ERROR_MESSAGE,
+          message: DEFAULT_CONFIG_ERROR_MESSAGE,
           canRetry: false,
         });
         return;
       }
 
-      const normalizedToken = authToken?.trim() ?? '';
-      if (!normalizedToken) {
-        setState({
+      if (!normalizedAuthToken) {
+        inFlightImageUriRef.current = null;
+        if (trimmedUri) {
+          void cleanupCachedImageRef.current(trimmedUri);
+        }
+        commitState({
           status: 'auth_required',
-          pesan: DEFAULT_AUTH_REQUIRED_MESSAGE,
+          flowId,
+          message: DEFAULT_AUTH_REQUIRED_MESSAGE,
         });
         return;
       }
 
-      setState({ status: 'reading_ocr' });
+      activeImageUriRef.current = trimmedUri || null;
+      inFlightImageUriRef.current = trimmedUri || null;
+      commitState({ status: 'reading_ocr', flowId });
 
       let extractedText: string;
       try {
-        const rawText = await extractText(imageUri);
+        const rawText = await extractText(trimmedUri);
         extractedText = normalizeReceiptText(rawText);
       } catch (error) {
-        if (!mountedRef.current || runId !== runIdRef.current) {
+        if (!mountedRef.current || flowId !== flowIdRef.current) {
           return;
         }
-        discardPendingText();
+        inFlightImageUriRef.current = null;
+        discardPendingSubmission();
 
         if (error instanceof OcrError && error.code === 'UNSUPPORTED_RUNTIME') {
-          setState({
+          commitState({
             status: 'error',
+            flowId,
             kind: 'ocr_unsupported',
-            pesan: error.message,
+            message: error.message,
             canRetry: false,
           });
           return;
         }
 
-        setState({
+        commitState({
           status: 'manual_fallback',
+          flowId,
           reason: 'ocr_failed',
-          pesan:
+          message:
             error instanceof OcrError
               ? error.message
               : DEFAULT_OCR_FAILED_MESSAGE,
         });
         onOpenManualInput?.('ocr_failed');
         return;
+      } finally {
+        if (trimmedUri) {
+          if (activeImageUriRef.current === trimmedUri) {
+            activeImageUriRef.current = null;
+          }
+          void cleanupCachedImageRef.current(trimmedUri);
+        }
       }
 
-      if (!mountedRef.current || runId !== runIdRef.current) {
+      if (!mountedRef.current || flowId !== flowIdRef.current) {
         return;
       }
 
       if (extractedText.length === 0) {
-        discardPendingText();
-        setState({
+        inFlightImageUriRef.current = null;
+        discardPendingSubmission();
+        commitState({
           status: 'manual_fallback',
+          flowId,
           reason: 'ocr_empty',
-          pesan: DEFAULT_OCR_EMPTY_MESSAGE,
+          message: DEFAULT_OCR_EMPTY_MESSAGE,
         });
         onOpenManualInput?.('ocr_empty');
         return;
       }
 
-      const payload: SubmitStrukPayload = {
+      const payload: SubmitReceiptPayload = {
         id_permintaan: createRequestId(),
         teks: extractedText,
         tanggal_hari_ini: getTodayLocalDate(),
         simpan_walau_mirip: false,
       };
 
-      await sendPayload(payload, runId);
+      await sendPayload(payload, flowId);
     },
     [
+      abortInFlightRequest,
       apiUrl,
-      authToken,
+      cleanupActiveImage,
+      commitState,
       createRequestId,
-      discardPendingText,
+      discardPendingSubmission,
       extractText,
       getTodayLocalDate,
+      normalizedAuthToken,
       onOpenManualInput,
       sendPayload,
     ]
   );
 
-  const confirmDuplicate = useCallback(async () => {
-    const pending = pendingSubmissionRef.current;
-    if (!pending) {
-      return;
-    }
+  const confirmDuplicate = useCallback(
+    async (expectedFlowId?: number) => {
+      const pending = pendingSubmissionRef.current;
+      const activeFlowId = flowIdRef.current;
+      if (
+        !pending ||
+        isSubmittingRef.current ||
+        currentStateRef.current.status !== 'duplicate' ||
+        (expectedFlowId !== undefined && expectedFlowId !== activeFlowId)
+      ) {
+        return;
+      }
 
-    const runId = runIdRef.current + 1;
-    runIdRef.current = runId;
+      // Lock synchronously before awaiting to block double-taps.
+      isSubmittingRef.current = true;
+      const confirmedPayload: SubmitReceiptPayload = {
+        ...pending,
+        simpan_walau_mirip: true,
+      };
 
-    const confirmedPayload: SubmitStrukPayload = {
-      ...pending,
-      simpan_walau_mirip: true,
-    };
+      await sendPayload(confirmedPayload, activeFlowId);
+    },
+    [sendPayload]
+  );
 
-    await sendPayload(confirmedPayload, runId);
-  }, [sendPayload]);
+  const retry = useCallback(
+    async (expectedFlowId?: number) => {
+      const pending = pendingSubmissionRef.current;
+      const activeFlowId = flowIdRef.current;
+      const current = currentStateRef.current;
+      if (
+        !pending ||
+        isSubmittingRef.current ||
+        current.status !== 'error' ||
+        !current.canRetry ||
+        (expectedFlowId !== undefined && expectedFlowId !== activeFlowId)
+      ) {
+        return;
+      }
 
-  const retry = useCallback(async () => {
-    const pending = pendingSubmissionRef.current;
-    if (!pending) {
-      return;
-    }
-
-    const runId = runIdRef.current + 1;
-    runIdRef.current = runId;
-
-    await sendPayload(pending, runId);
-  }, [sendPayload]);
+      // Lock synchronously before awaiting to block double-taps.
+      isSubmittingRef.current = true;
+      await sendPayload(pending, activeFlowId);
+    },
+    [sendPayload]
+  );
 
   const reset = useCallback(() => {
-    runIdRef.current += 1;
-    discardPendingText();
-    setState({ status: 'idle' });
-  }, [discardPendingText]);
+    flowIdRef.current += 1;
+    isSubmittingRef.current = false;
+    inFlightImageUriRef.current = null;
+    abortInFlightRequest();
+    discardPendingSubmission();
+    cleanupActiveImage();
+    commitState({ status: 'idle' });
+  }, [
+    abortInFlightRequest,
+    cleanupActiveImage,
+    commitState,
+    discardPendingSubmission,
+  ]);
 
   const cancelDuplicate = useCallback(() => {
     reset();
@@ -365,16 +584,27 @@ export function useReceiptShareFlow({
 
   const reportUnsupportedShare = useCallback(
     (message?: string) => {
-      runIdRef.current += 1;
-      discardPendingText();
-      setState({
+      const flowId = flowIdRef.current + 1;
+      flowIdRef.current = flowId;
+      isSubmittingRef.current = false;
+      inFlightImageUriRef.current = null;
+      abortInFlightRequest();
+      discardPendingSubmission();
+      cleanupActiveImage();
+      commitState({
         status: 'error',
+        flowId,
         kind: 'unsupported_share',
-        pesan: message?.trim() || DEFAULT_UNSUPPORTED_SHARE_MESSAGE,
+        message: message?.trim() || DEFAULT_UNSUPPORTED_SHARE_MESSAGE,
         canRetry: false,
       });
     },
-    [discardPendingText]
+    [
+      abortInFlightRequest,
+      cleanupActiveImage,
+      commitState,
+      discardPendingSubmission,
+    ]
   );
 
   return {

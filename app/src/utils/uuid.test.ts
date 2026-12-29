@@ -2,12 +2,12 @@ import * as ExpoCrypto from 'expo-crypto';
 
 import { createRequestId, isUuidV4 } from './uuid';
 
-describe('uuid utils', () => {
+describe('uuid utilities', () => {
   afterEach(() => {
     jest.restoreAllMocks();
   });
 
-  it('menghasilkan UUID v4 yang valid dan berbeda pada tiap panggilan', () => {
+  it('generates distinct valid UUID v4 values on consecutive calls', () => {
     const first = createRequestId();
     const second = createRequestId();
 
@@ -16,7 +16,7 @@ describe('uuid utils', () => {
     expect(first).not.toBe(second);
   });
 
-  it('tetap menghasilkan UUID v4 valid saat ExpoCrypto.randomUUID gagal', () => {
+  it('falls back cleanly to a valid UUID v4 when ExpoCrypto.randomUUID throws', () => {
     jest.spyOn(ExpoCrypto, 'randomUUID').mockImplementation(() => {
       throw new Error('native unavailable');
     });

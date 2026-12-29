@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { useShareIntent } from 'expo-share-intent';
 import {
@@ -14,8 +14,16 @@ import {
 } from './src/hooks/useReceiptShareFlow';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { type ImageTextExtractor } from './src/services/ocr';
-import { extractSharedImage } from './src/services/shareIntent';
-import { type submitStrukText } from './src/services/strukApi';
+import {
+  deleteCachedReceiptImage,
+  type CachedReceiptCleanup,
+} from './src/services/receiptCache';
+import {
+  extractAllSharedFileUris,
+  extractSharedImage,
+  getShareIntentFingerprint,
+} from './src/services/shareIntent';
+import { type submitReceiptText } from './src/services/strukApi';
 
 const FALLBACK_METRICS: Metrics = {
   frame: { x: 0, y: 0, width: 0, height: 0 },
@@ -25,9 +33,11 @@ const FALLBACK_METRICS: Metrics = {
 export interface AppProps {
   readonly authToken?: string | null;
   readonly extractText?: ImageTextExtractor;
-  readonly submitStruk?: typeof submitStrukText;
+  readonly submitReceipt?: typeof submitReceiptText;
+  readonly cleanupCachedImage?: CachedReceiptCleanup;
   readonly createRequestId?: () => string;
   readonly getTodayLocalDate?: () => string;
+  readonly requestTimeoutMs?: number;
   readonly onSessionExpired?: (message: string) => void;
   readonly onOpenManualInput?: (reason: ManualFallbackReason) => void;
 }
@@ -35,9 +45,11 @@ export interface AppProps {
 export function StrugoApp({
   authToken = null,
   extractText,
-  submitStruk,
+  submitReceipt,
+  cleanupCachedImage = deleteCachedReceiptImage,
   createRequestId,
   getTodayLocalDate,
+  requestTimeoutMs,
   onSessionExpired,
   onOpenManualInput,
 }: AppProps = {}) {
@@ -51,6 +63,16 @@ export function StrugoApp({
     resetOnBackground: false,
   });
 
+  // Tracks the last consumed ShareIntent payload while hasShareIntent stays active so
+  // duplicate deliveries of the same Share event are ignored, while resetting once
+  // hasShareIntent returns to false allows intentional re-shares of the same image.
+  const lastHandledShareFingerprintRef = useRef<string | null>(null);
+  const cleanupCachedImageRef = useRef(cleanupCachedImage);
+
+  useEffect(() => {
+    cleanupCachedImageRef.current = cleanupCachedImage;
+  }, [cleanupCachedImage]);
+
   const {
     state: receiptState,
     processSharedImage,
@@ -63,24 +85,46 @@ export function StrugoApp({
     apiUrl: envResult.ok ? envResult.env.apiUrl : null,
     authToken,
     extractText,
-    submitStruk,
+    submitReceipt,
+    cleanupCachedImage,
     createRequestId,
     getTodayLocalDate,
+    requestTimeoutMs,
     onSessionExpired,
     onOpenManualInput,
   });
 
   useEffect(() => {
     if (!hasShareIntent) {
+      lastHandledShareFingerprintRef.current = null;
       return;
     }
 
+    const fingerprint = getShareIntentFingerprint(shareIntent);
+    if (
+      fingerprint.length > 0 &&
+      lastHandledShareFingerprintRef.current === fingerprint
+    ) {
+      return;
+    }
+
+    lastHandledShareFingerprintRef.current = fingerprint || '__empty__';
+
     const sharedImage = extractSharedImage(shareIntent);
+    const allSharedFileUris = extractAllSharedFileUris(shareIntent);
     resetShareIntent();
 
     if (sharedImage) {
+      for (const fileUri of allSharedFileUris) {
+        if (fileUri !== sharedImage.uri) {
+          void cleanupCachedImageRef.current(fileUri);
+        }
+      }
       void processSharedImage(sharedImage.uri);
     } else {
+      for (const fileUri of allSharedFileUris) {
+        void cleanupCachedImageRef.current(fileUri);
+      }
       reportUnsupportedShare();
     }
   }, [
@@ -96,6 +140,7 @@ export function StrugoApp({
       return;
     }
 
+    lastHandledShareFingerprintRef.current = null;
     resetShareIntent();
     reportUnsupportedShare(
       'Gagal menerima gambar dari menu Bagikan. Coba bagikan ulang gambar struk.'
@@ -107,12 +152,12 @@ export function StrugoApp({
       <HomeScreen
         envResult={envResult}
         receiptState={receiptState}
-        onConfirmDuplicate={() => {
-          void confirmDuplicate();
+        onConfirmDuplicate={(flowId) => {
+          void confirmDuplicate(flowId);
         }}
         onCancelDuplicate={cancelDuplicate}
-        onRetryReceipt={() => {
-          void retry();
+        onRetryReceipt={(flowId) => {
+          void retry(flowId);
         }}
         onDismissReceipt={reset}
         onManualInputPress={onOpenManualInput}

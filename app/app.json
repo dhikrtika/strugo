@@ -33,7 +33,8 @@
             "NSExtensionActivationSupportsImageWithMaxCount": 1
           }
         }
-      ]
+      ],
+      "./plugins/withShareIntentPrivacy"
     ]
   }
 }

@@ -10,7 +10,7 @@ import {
   type ManualFallbackReason,
   type ReceiptFlowState,
 } from '../hooks/useReceiptShareFlow';
-import { type Pengeluaran } from '../services/strukApi';
+import { type ExpenseRecord } from '../services/strukApi';
 import {
   colors,
   elevation,
@@ -26,9 +26,10 @@ type ActiveReceiptFlowState = Exclude<ReceiptFlowState, { status: 'idle' }>;
 
 export interface ReceiptShareViewProps {
   readonly state: ActiveReceiptFlowState;
-  readonly onConfirmDuplicate: () => void;
+  readonly isSubmitting?: boolean;
+  readonly onConfirmDuplicate: (flowId: number) => void;
   readonly onCancelDuplicate: () => void;
-  readonly onRetry: () => void;
+  readonly onRetry: (flowId: number) => void;
   readonly onDismiss: () => void;
   readonly onManualInputPress?: (reason: ManualFallbackReason) => void;
 }
@@ -39,27 +40,35 @@ function ActionButton({
   onPress,
   testID,
   flex,
+  disabled = false,
 }: {
   readonly label: string;
   readonly variant: 'primary' | 'secondary';
   readonly onPress: () => void;
   readonly testID: string;
   readonly flex?: boolean;
+  readonly disabled?: boolean;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
         styles.buttonBase,
         flex ? styles.buttonFlex : undefined,
         variant === 'primary'
-          ? pressed
-            ? styles.primaryButtonPressed
-            : styles.primaryButton
-          : pressed
-            ? styles.secondaryButtonPressed
-            : styles.secondaryButton,
+          ? disabled
+            ? styles.primaryButtonDisabled
+            : pressed
+              ? styles.primaryButtonPressed
+              : styles.primaryButton
+          : disabled
+            ? styles.secondaryButtonDisabled
+            : pressed
+              ? styles.secondaryButtonPressed
+              : styles.secondaryButton,
       ]}
       testID={testID}
     >
@@ -67,7 +76,9 @@ function ActionButton({
         style={
           variant === 'primary'
             ? styles.primaryButtonText
-            : styles.secondaryButtonText
+            : disabled
+              ? styles.secondaryButtonTextDisabled
+              : styles.secondaryButtonText
         }
       >
         {label}
@@ -77,17 +88,17 @@ function ActionButton({
 }
 
 function ExpensePreviewBlock({
-  pengeluaran,
+  expense,
   merchantTestId,
   nominalTestId,
   dateTestId,
 }: {
-  readonly pengeluaran: Pengeluaran;
+  readonly expense: ExpenseRecord;
   readonly merchantTestId: string;
   readonly nominalTestId: string;
   readonly dateTestId: string;
 }) {
-  const hasMerchant = pengeluaran.merchant !== null;
+  const hasMerchant = expense.merchant !== null;
 
   return (
     <View style={styles.previewBlock} testID="duplicate-preview">
@@ -98,7 +109,7 @@ function ExpensePreviewBlock({
           style={hasMerchant ? styles.rowValue : styles.rowValueMuted}
           testID={merchantTestId}
         >
-          {pengeluaran.merchant ?? 'Toko tidak terbaca'}
+          {expense.merchant ?? 'Toko tidak terbaca'}
         </Text>
       </View>
 
@@ -107,7 +118,7 @@ function ExpensePreviewBlock({
       <View style={styles.previewRow}>
         <Text style={styles.rowLabel}>Nominal</Text>
         <Text style={styles.rowAmount} testID={nominalTestId}>
-          {formatRupiah(pengeluaran.nominal)}
+          {formatRupiah(expense.nominal)}
         </Text>
       </View>
 
@@ -116,7 +127,7 @@ function ExpensePreviewBlock({
       <View style={styles.previewRow}>
         <Text style={styles.rowLabel}>Tanggal</Text>
         <Text style={styles.rowDate} testID={dateTestId}>
-          {formatIndonesianDate(pengeluaran.tanggal)}
+          {formatIndonesianDate(expense.tanggal)}
         </Text>
       </View>
     </View>
@@ -125,12 +136,15 @@ function ExpensePreviewBlock({
 
 export function ReceiptShareView({
   state,
+  isSubmitting = false,
   onConfirmDuplicate,
   onCancelDuplicate,
   onRetry,
   onDismiss,
   onManualInputPress,
 }: ReceiptShareViewProps) {
+  const buttonsDisabled = isSubmitting || state.status === 'submitting';
+
   switch (state.status) {
     case 'reading_ocr':
       return (
@@ -163,7 +177,7 @@ export function ReceiptShareView({
       );
 
     case 'saved': {
-      const hasMerchant = state.pengeluaran.merchant !== null;
+      const hasMerchant = state.expense.merchant !== null;
       return (
         <View style={styles.sheet} testID="receipt-saved">
           <View style={styles.pillHealthy}>
@@ -180,7 +194,7 @@ export function ReceiptShareView({
             style={styles.heroAmount}
             testID="saved-nominal"
           >
-            {formatRupiah(state.pengeluaran.nominal)}
+            {formatRupiah(state.expense.nominal)}
           </Text>
 
           <View style={styles.detailList}>
@@ -191,7 +205,7 @@ export function ReceiptShareView({
                 style={hasMerchant ? styles.rowValue : styles.rowValueMuted}
                 testID="saved-merchant"
               >
-                {state.pengeluaran.merchant ?? 'Toko tidak terbaca'}
+                {state.expense.merchant ?? 'Toko tidak terbaca'}
               </Text>
             </View>
 
@@ -200,12 +214,13 @@ export function ReceiptShareView({
             <View style={styles.detailRow}>
               <Text style={styles.rowLabel}>Tanggal</Text>
               <Text style={styles.rowDate} testID="saved-date">
-                {formatIndonesianDate(state.pengeluaran.tanggal)}
+                {formatIndonesianDate(state.expense.tanggal)}
               </Text>
             </View>
           </View>
 
           <ActionButton
+            disabled={buttonsDisabled}
             label="Selesai"
             variant="primary"
             onPress={onDismiss}
@@ -225,11 +240,11 @@ export function ReceiptShareView({
 
           <Text style={styles.title}>Pengeluaran mirip sudah tercatat</Text>
           <Text style={styles.description} testID="duplicate-message">
-            {state.pesan}
+            {state.message}
           </Text>
 
           <ExpensePreviewBlock
-            pengeluaran={state.existingPengeluaran}
+            expense={state.existingExpense}
             merchantTestId="duplicate-merchant"
             nominalTestId="duplicate-nominal"
             dateTestId="duplicate-date"
@@ -237,6 +252,7 @@ export function ReceiptShareView({
 
           <View style={styles.buttonRow}>
             <ActionButton
+              disabled={buttonsDisabled}
               flex
               label="Batal"
               variant="secondary"
@@ -244,10 +260,11 @@ export function ReceiptShareView({
               testID="duplicate-cancel-button"
             />
             <ActionButton
+              disabled={buttonsDisabled}
               flex
               label="Tetap simpan"
               variant="primary"
-              onPress={onConfirmDuplicate}
+              onPress={() => onConfirmDuplicate(state.flowId)}
               testID="duplicate-confirm-button"
             />
           </View>
@@ -263,7 +280,7 @@ export function ReceiptShareView({
               style={styles.bannerInfoText}
               testID="manual-fallback-message"
             >
-              {state.pesan}
+              {state.message}
             </Text>
           </View>
 
@@ -276,6 +293,7 @@ export function ReceiptShareView({
           <View style={styles.buttonStack}>
             {onManualInputPress ? (
               <ActionButton
+                disabled={buttonsDisabled}
                 label="Buka form manual"
                 variant="primary"
                 onPress={() => onManualInputPress(state.reason)}
@@ -283,6 +301,7 @@ export function ReceiptShareView({
               />
             ) : null}
             <ActionButton
+              disabled={buttonsDisabled}
               label="Tutup"
               variant={onManualInputPress ? 'secondary' : 'primary'}
               onPress={onDismiss}
@@ -298,13 +317,14 @@ export function ReceiptShareView({
           <View style={styles.bannerDanger}>
             <Text style={styles.bannerDangerLabel}>Belum login</Text>
             <Text style={styles.bannerDangerText} testID="auth-required-message">
-              {state.pesan}
+              {state.message}
             </Text>
           </View>
 
           <Text style={styles.title}>Masuk ke Strugo terlebih dahulu</Text>
 
           <ActionButton
+            disabled={buttonsDisabled}
             label="Tutup"
             variant="secondary"
             onPress={onDismiss}
@@ -313,20 +333,30 @@ export function ReceiptShareView({
         </View>
       );
 
-    case 'error':
+    case 'error': {
+      const errorTitle =
+        state.kind === 'timeout'
+          ? 'Waktu tunggu server habis'
+          : 'Struk belum tersimpan';
+
       return (
         <View style={styles.sheet} testID="receipt-error">
           <View style={styles.bannerDanger}>
-            <Text style={styles.bannerDangerLabel}>Gagal memproses</Text>
+            <Text style={styles.bannerDangerLabel}>
+              {state.kind === 'timeout'
+                ? 'Koneksi melambat'
+                : 'Gagal memproses'}
+            </Text>
             <Text style={styles.bannerDangerText} testID="receipt-error-message">
-              {state.pesan}
+              {state.message}
             </Text>
           </View>
 
-          <Text style={styles.title}>Struk belum tersimpan</Text>
+          <Text style={styles.title}>{errorTitle}</Text>
 
           <View style={styles.buttonRow}>
             <ActionButton
+              disabled={buttonsDisabled}
               flex
               label="Tutup"
               variant="secondary"
@@ -335,16 +365,18 @@ export function ReceiptShareView({
             />
             {state.canRetry ? (
               <ActionButton
+                disabled={buttonsDisabled}
                 flex
                 label="Coba lagi"
                 variant="primary"
-                onPress={onRetry}
+                onPress={() => onRetry(state.flowId)}
                 testID="receipt-retry-button"
               />
             ) : null}
           </View>
         </View>
       );
+    }
   }
 }
 
@@ -535,6 +567,9 @@ const styles = StyleSheet.create({
   primaryButtonPressed: {
     backgroundColor: colors.accentPressed,
   },
+  primaryButtonDisabled: {
+    backgroundColor: colors.borderStrong,
+  },
   primaryButtonText: {
     ...typography.bodyStrong,
     color: colors.textInverse,
@@ -549,8 +584,17 @@ const styles = StyleSheet.create({
     borderColor: colors.borderStrong,
     backgroundColor: colors.surfaceSubtle,
   },
+  secondaryButtonDisabled: {
+    borderWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
+    backgroundColor: colors.surfaceSubtle,
+  },
   secondaryButtonText: {
     ...typography.bodyStrong,
     color: colors.textPrimary,
+  },
+  secondaryButtonTextDisabled: {
+    ...typography.bodyStrong,
+    color: colors.textMuted,
   },
 });

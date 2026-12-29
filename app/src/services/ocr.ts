@@ -22,6 +22,10 @@ interface NativeTextExtractorModule {
   readonly extractTextFromImage?: (uri: string) => Promise<string[]>;
 }
 
+/**
+ * Normalizes OCR output into a single trimmed string capped at MAX_RECEIPT_TEXT_LENGTH
+ * Unicode code points so multi-byte characters and emojis are never split across surrogate pairs.
+ */
 export function normalizeReceiptText(
   rawText: readonly string[] | string
 ): string {
@@ -38,8 +42,9 @@ export function normalizeReceiptText(
     return '';
   }
 
-  if (trimmed.length > MAX_RECEIPT_TEXT_LENGTH) {
-    return trimmed.slice(0, MAX_RECEIPT_TEXT_LENGTH).trim();
+  const codePoints = Array.from(trimmed);
+  if (codePoints.length > MAX_RECEIPT_TEXT_LENGTH) {
+    return codePoints.slice(0, MAX_RECEIPT_TEXT_LENGTH).join('').trim();
   }
 
   return trimmed;
@@ -47,7 +52,7 @@ export function normalizeReceiptText(
 
 function loadNativeTextExtractor(): NativeTextExtractorModule {
   try {
-    // Lazy require avoids crashing Expo Go / Jest at import time when the native OCR module is absent.
+    // Lazy require avoids crashing Expo Go or Jest at import time when the native OCR module is absent.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     return require('expo-text-extractor') as NativeTextExtractorModule;
   } catch {

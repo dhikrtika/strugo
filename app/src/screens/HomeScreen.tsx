@@ -18,9 +18,9 @@ import { ReceiptShareView } from './ReceiptShareView';
 interface HomeScreenProps {
   readonly envResult: EnvResult;
   readonly receiptState?: ReceiptFlowState;
-  readonly onConfirmDuplicate?: () => void;
+  readonly onConfirmDuplicate?: (flowId: number) => void;
   readonly onCancelDuplicate?: () => void;
-  readonly onRetryReceipt?: () => void;
+  readonly onRetryReceipt?: (flowId: number) => void;
   readonly onDismissReceipt?: () => void;
   readonly onManualInputPress?: (reason: ManualFallbackReason) => void;
 }
@@ -47,6 +47,7 @@ export function HomeScreen({
         {receiptState.status !== 'idle' ? (
           <ReceiptShareView
             state={receiptState}
+            isSubmitting={receiptState.status === 'submitting'}
             onConfirmDuplicate={onConfirmDuplicate}
             onCancelDuplicate={onCancelDuplicate}
             onRetry={onRetryReceipt}

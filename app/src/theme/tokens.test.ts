@@ -12,7 +12,7 @@ import {
 } from './tokens';
 
 describe('Warm Ledger design tokens', () => {
-  it('menyediakan semua token warna light dan dark yang serasi dengan Warm Ledger', () => {
+  it('exposes matching light and dark palettes anchored on Warm Ledger colors', () => {
     expect(colors).toBe(lightColors);
     expect(Object.keys(darkColors).sort()).toEqual(
       Object.keys(lightColors).sort()
@@ -25,7 +25,7 @@ describe('Warm Ledger design tokens', () => {
     expect(lightColors.warningSolid).toBe('#B45309');
   });
 
-  it('menjaga ritme spasi, radius konsentris, dan ukuran sentuh minimum', () => {
+  it('defines spacing rhythm, concentric radii, and minimum touch target sizes', () => {
     expect(spacing).toEqual({
       xs: 4,
       sm: 8,
@@ -46,7 +46,7 @@ describe('Warm Ledger design tokens', () => {
     expect(layout.screenMargin).toBe(16);
   });
 
-  it('menerapkan tabular-nums pada gaya angka dan bobot font minimal 400', () => {
+  it('applies tabular-nums on numeric styles and enforces fontWeight >= 400', () => {
     expect(typography.heroAmount.fontVariant).toEqual(['tabular-nums']);
     expect(typography.amountRow.fontVariant).toEqual(['tabular-nums']);
     expect(fontFamily.sans).toBeTruthy();

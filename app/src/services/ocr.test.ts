@@ -25,7 +25,7 @@ describe('ocr service', () => {
     jest.restoreAllMocks();
   });
 
-  it('menormalkan blok teks, menghapus baris kosong, dan memotong teks di atas 10000 karakter', () => {
+  it('normalizes OCR blocks, drops blank lines, and caps at 10000 Unicode code points', () => {
     expect(
       normalizeReceiptText([
         '  PEMBAYARAN QRIS BERHASIL  ',
@@ -39,12 +39,28 @@ describe('ocr service', () => {
     expect(normalizeReceiptText('   \n  ')).toBe('');
 
     const longText = 'A'.repeat(MAX_RECEIPT_TEXT_LENGTH + 250);
-    expect(normalizeReceiptText(longText)).toHaveLength(
+    expect(Array.from(normalizeReceiptText(longText))).toHaveLength(
       MAX_RECEIPT_TEXT_LENGTH
     );
   });
 
-  it('membaca teks struk di HP tanpa mencatat teks struk ke log', async () => {
+  it('truncates by Unicode code points without splitting surrogate-pair emojis at index 9999-10000', () => {
+    const emoji = '🧾';
+    expect(emoji.length).toBe(2);
+
+    const textWithBoundaryEmoji = `${'A'.repeat(MAX_RECEIPT_TEXT_LENGTH - 1)}${emoji}TAIL`;
+    const normalized = normalizeReceiptText(textWithBoundaryEmoji);
+    const codePoints = Array.from(normalized);
+
+    expect(codePoints).toHaveLength(MAX_RECEIPT_TEXT_LENGTH);
+    expect(codePoints[MAX_RECEIPT_TEXT_LENGTH - 1]).toBe(emoji);
+    // Verify no lone UTF-16 surrogates exist in the truncated output.
+    expect(normalized).not.toMatch(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+    );
+  });
+
+  it('extracts text on-device without logging raw receipt text', async () => {
     const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
     const infoSpy = jest.spyOn(console, 'info').mockImplementation(() => {});
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -57,11 +73,11 @@ describe('ocr service', () => {
     ]);
 
     const result = await extractTextFromImage(
-      'file:///cache/struk-palsu-01.jpg'
+      'file:///cache/fake-receipt-01.jpg'
     );
 
     expect(mockExtractTextFromImage).toHaveBeenCalledWith(
-      'file:///cache/struk-palsu-01.jpg'
+      'file:///cache/fake-receipt-01.jpg'
     );
     expect(result).toBe(
       'PEMBAYARAN QRIS BERHASIL\nWARUNG BU SARI\nTotal Rp25.000'
@@ -72,40 +88,40 @@ describe('ocr service', () => {
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
-  it('mengembalikan string kosong saat hasil OCR hanya spasi', async () => {
+  it('returns an empty string when native OCR outputs whitespace-only blocks', async () => {
     mockExtractTextFromImage.mockResolvedValue(['   ', '\n']);
 
     await expect(
-      extractTextFromImage('file:///cache/struk-kosong.jpg')
+      extractTextFromImage('file:///cache/empty-receipt.jpg')
     ).resolves.toBe('');
   });
 
-  it('melempar OcrError EMPTY_IMAGE_URI saat URI gambar kosong', async () => {
+  it('throws OcrError EMPTY_IMAGE_URI when image URI is blank', async () => {
     await expect(extractTextFromImage('   ')).rejects.toMatchObject({
       name: 'OcrError',
       code: 'EMPTY_IMAGE_URI',
     });
   });
 
-  it('melempar OcrError UNSUPPORTED_RUNTIME saat perangkat tidak mendukung OCR', async () => {
+  it('throws OcrError UNSUPPORTED_RUNTIME when device OCR is unsupported', async () => {
     mockIsSupported = false;
 
     await expect(
-      extractTextFromImage('file:///cache/struk-palsu.jpg')
+      extractTextFromImage('file:///cache/fake-receipt.jpg')
     ).rejects.toMatchObject({
       name: 'OcrError',
       code: 'UNSUPPORTED_RUNTIME',
     });
   });
 
-  it('melempar OcrError EXTRACTION_FAILED saat pembacaan gagal tanpa membocorkan detail mentah', async () => {
+  it('throws OcrError EXTRACTION_FAILED on native failure without leaking raw text', async () => {
     mockExtractTextFromImage.mockRejectedValue(
       new Error('native failure containing WARUNG BU SARI')
     );
 
     let thrown: unknown;
     try {
-      await extractTextFromImage('file:///cache/struk-rusak.jpg');
+      await extractTextFromImage('file:///cache/corrupt-receipt.jpg');
     } catch (error) {
       thrown = error;
     }

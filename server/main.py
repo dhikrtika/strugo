@@ -1,15 +1,20 @@
 import logging
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
+
+from auth import create_session, get_or_create_user, verify_google_token
+from database import get_db
 
 app = FastAPI(title="Strugo")
 logger = logging.getLogger(__name__)
 
 ERRORS = {
+    "google_login_failed": (401, "Login Google gagal. Coba lagi."),
     "not_found": (404, "Halaman tidak ditemukan."),
     "method_not_allowed": (405, "Cara akses ini tidak diizinkan."),
     "validation_error": (422, "Periksa lagi data yang kamu kirim."),
@@ -38,6 +43,8 @@ async def validation_error(request: Request, exc: RequestValidationError):
 async def http_error(request: Request, exc: HTTPException):
     codes = {400: "validation_error", 404: "not_found", 405: "method_not_allowed"}
     code = codes.get(exc.status_code, "server_error")
+    if exc.status_code == 401 and exc.detail == "google_login_failed":
+        code = exc.detail
     return error_response(code, headers=exc.headers)
 
 
@@ -61,5 +68,7 @@ def health():
 
 
 @app.post("/v1/auth/google")
-def login_with_google(body: GoogleLoginRequest):
-    return {"status": "received"}
+def login_with_google(body: GoogleLoginRequest, db: Session = Depends(get_db)):
+    sub = verify_google_token(body.id_token)
+    user = get_or_create_user(db, sub)
+    return create_session(db, user)

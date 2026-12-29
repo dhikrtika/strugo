@@ -7,6 +7,11 @@ engine = create_engine(settings.database_url)
 SessionLocal = sessionmaker(engine)
 
 
+def get_db():
+    with SessionLocal() as db:
+        yield db
+
+
 class Base(DeclarativeBase):
     pass
 

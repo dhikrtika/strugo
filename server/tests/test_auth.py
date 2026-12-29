@@ -1,0 +1,198 @@
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from threading import Barrier
+from types import SimpleNamespace
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
+from google.auth import crypt, jwt
+from google.auth.exceptions import TransportError
+from google.auth.transport.requests import Request
+from sqlalchemy import event
+
+from config import settings
+from database import engine
+from main import app
+from models import LoginSession, User, utc_now
+
+client = TestClient(app)
+
+
+@pytest.fixture(scope="module")
+def google_keys():
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "test")])
+    now = utc_now()
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    pem = cert.public_bytes(serialization.Encoding.PEM).decode()
+    return crypt.RSASigner(key, "test-key"), {"test-key": pem}
+
+
+@pytest.fixture(autouse=True)
+def fake_download(monkeypatch, google_keys):
+    _, certs = google_keys
+
+    def download(self, url, method, timeout):
+        assert method == "GET"
+        assert 0 < timeout <= 10
+        return SimpleNamespace(status=200, data=json.dumps(certs).encode())
+
+    monkeypatch.setattr(Request, "__call__", download)
+
+
+@pytest.fixture
+def google_token(google_keys):
+    signer, _ = google_keys
+
+    def sign(**claims):
+        now = int(utc_now().timestamp())
+        payload = {
+            "iss": "https://accounts.google.com",
+            "aud": settings.google_client_id,
+            "iat": now - 60,
+            "exp": now + 3600,
+            "sub": "user-a",
+        }
+        return jwt.encode(signer, payload | claims).decode()
+
+    return sign
+
+
+def login(token, **extra):
+    return client.post("/v1/auth/google", json={"id_token": token, **extra})
+
+
+def test_login_saves_only_hash_and_expires_in_30_days(db, google_token):
+    before = utc_now()
+    response = login(google_token(), sub="from-app", user_id=123)
+    after = utc_now()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"token", "expires_at"}
+    assert len(body["token"]) >= 43
+    assert body["expires_at"].endswith("Z")
+    expires = datetime.fromisoformat(body["expires_at"])
+    assert before + timedelta(days=30) <= expires <= after + timedelta(days=30)
+
+    user = db.query(User).one()
+    session = db.query(LoginSession).one()
+    assert user.google_sub == "user-a"
+    assert session.user_id == user.id
+    assert session.token_hash == sha256(body["token"].encode()).hexdigest()
+    assert session.expires_at.replace(tzinfo=UTC) == expires
+
+
+def test_only_sub_identifies_users(db, google_token):
+    first = login(google_token(email="a@example.invalid"))
+    second = login(google_token(email="b@example.invalid", iss="accounts.google.com"))
+    third = login(google_token(email="b@example.invalid", sub="user-b"))
+
+    assert first.status_code == second.status_code == third.status_code == 200
+    assert first.json()["token"] != second.json()["token"]
+    assert db.query(User).count() == 2
+    user = db.query(User).filter_by(google_sub="user-a").one()
+    assert db.query(LoginSession).filter_by(user_id=user.id).count() == 2
+
+
+def test_two_first_logins_create_one_user(db, google_token):
+    ready = Barrier(2, timeout=5)
+
+    def wait_for_both(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("INSERT INTO users"):
+            ready.wait()
+
+    token = google_token()
+    event.listen(engine, "before_cursor_execute", wait_for_both)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.map(login, [token, token])
+    finally:
+        event.remove(engine, "before_cursor_execute", wait_for_both)
+
+    assert first.status_code == second.status_code == 200
+    assert db.query(User).count() == 1
+    assert db.query(LoginSession).count() == 2
+
+
+def assert_login_failed(response):
+    assert response.status_code == 401
+    error = response.json()["error"]
+    assert error["code"] == "google_login_failed"
+    assert error["message"]
+    assert "fields" not in error
+
+
+def test_bad_signature(db, google_token):
+    header, payload, signature = google_token().split(".")
+    other_signature = google_token(sub="user-b").split(".")[2]
+    assert signature != other_signature
+    assert_login_failed(login(f"{header}.{payload}.{other_signature}"))
+    assert db.query(User).count() == 0
+
+
+def test_invalid_characters_after_signature(db, google_token):
+    assert_login_failed(login(google_token() + "!!!!"))
+    assert db.query(User).count() == 0
+
+
+def test_google_token_at_expiry(db, google_token):
+    assert_login_failed(login(google_token(exp=int(utc_now().timestamp()))))
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"aud": "another-client"},
+        {"iss": "https://example.invalid"},
+        {"exp": 1},
+        {"sub": None},
+        {"sub": ""},
+        {"sub": "bad\x00sub"},
+        {"sub": "a" * 256},
+    ],
+)
+def test_reject_invalid_claims(google_token, claims, caplog):
+    token = google_token(**claims)
+    response = login(token)
+    assert_login_failed(response)
+    assert token not in response.text + caplog.text
+
+
+@pytest.mark.parametrize(
+    "token",
+    ["x", "fake-google-token", "bad.token.xyz", "x" * 10000],
+    ids=["minimum", "fake", "malformed", "maximum"],
+)
+def test_malformed_token_with_valid_length(token, caplog):
+    response = login(token)
+    assert_login_failed(response)
+    if len(token) > 1:
+        assert token not in response.text + caplog.text
+
+
+def test_google_unreachable(monkeypatch, google_token, caplog):
+    token = google_token()
+
+    def unavailable(*args, **kwargs):
+        raise TransportError(token)
+
+    monkeypatch.setattr(Request, "__call__", unavailable)
+    response = login(token)
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "server_error"
+    assert token not in response.text + caplog.text

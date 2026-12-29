@@ -1,5 +1,14 @@
+import {
+  isValidStrictIsoTimestamp,
+  parseStrictIsoTimestampMs,
+} from '../utils/date';
+
 export const SESSION_STORAGE_KEY = 'strugo.auth.session';
 
+/**
+ * Persisted authentication session matching the docs/api.md POST /v1/auth/google
+ * JSON wire contract (`token`, `kedaluwarsa_pada`).
+ */
 export interface AuthSession {
   readonly token: string;
   readonly kedaluwarsa_pada: string;
@@ -15,15 +24,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isValidIsoTimestamp(value: string): boolean {
-  const trimmed = value.trim();
-  if (trimmed.length === 0) {
-    return false;
-  }
-
-  return Number.isFinite(Date.parse(trimmed));
-}
-
 export function parseAuthSession(value: unknown): AuthSession | null {
   if (!isRecord(value)) {
     return null;
@@ -34,7 +34,7 @@ export function parseAuthSession(value: unknown): AuthSession | null {
     typeof token !== 'string' ||
     token.trim().length === 0 ||
     typeof kedaluwarsa_pada !== 'string' ||
-    !isValidIsoTimestamp(kedaluwarsa_pada)
+    !isValidStrictIsoTimestamp(kedaluwarsa_pada)
   ) {
     return null;
   }
@@ -49,8 +49,8 @@ export function isSessionExpired(
   session: AuthSession,
   nowMs: number = Date.now()
 ): boolean {
-  const expiresAtMs = Date.parse(session.kedaluwarsa_pada);
-  if (!Number.isFinite(expiresAtMs)) {
+  const expiresAtMs = parseStrictIsoTimestampMs(session.kedaluwarsa_pada);
+  if (expiresAtMs === null) {
     return true;
   }
 
@@ -135,13 +135,11 @@ export async function saveSession(
 ): Promise<void> {
   const validated = parseAuthSession(session);
   if (!validated) {
-    throw new Error('Data sesi tidak valid untuk disimpan.');
+    throw new Error('Invalid session payload cannot be saved.');
   }
 
   if (!store) {
-    throw new Error(
-      'Penyimpanan aman perangkat tidak tersedia untuk menyimpan sesi.'
-    );
+    throw new Error('Secure storage is unavailable for saving the session.');
   }
 
   await store.setItemAsync(
@@ -155,18 +153,23 @@ export async function saveSession(
 
 /**
  * Removes any persisted server session from encrypted device storage.
- * Swallows storage deletion errors so logout never stalls.
+ * Retries once on failure and returns whether deletion succeeded.
  */
 export async function clearSession(
   store: SecureStoreAdapter | null = loadNativeSecureStore()
-): Promise<void> {
+): Promise<boolean> {
   if (!store) {
-    return;
+    return false;
   }
 
-  try {
-    await store.deleteItemAsync(SESSION_STORAGE_KEY);
-  } catch {
-    // Ignore secure store deletion failures so local sign-out always completes.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await store.deleteItemAsync(SESSION_STORAGE_KEY);
+      return true;
+    } catch {
+      // Retry once before returning false so transient Keystore errors do not strand a session.
+    }
   }
+
+  return false;
 }

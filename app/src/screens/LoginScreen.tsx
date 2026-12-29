@@ -60,7 +60,7 @@ export function LoginScreen({
             style={styles.infoBanner}
             testID="login-session-expired-banner"
           >
-            <Text style={styles.infoBannerText}>{banner.pesan}</Text>
+            <Text style={styles.infoBannerText}>{banner.message}</Text>
           </View>
         ) : null}
 
@@ -70,7 +70,7 @@ export function LoginScreen({
             style={styles.dangerBanner}
             testID="login-error-banner"
           >
-            <Text style={styles.dangerBannerText}>{banner.pesan}</Text>
+            <Text style={styles.dangerBannerText}>{banner.message}</Text>
           </View>
         ) : null}
 

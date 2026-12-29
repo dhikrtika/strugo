@@ -14,15 +14,15 @@ export type GoogleSignInResult =
   | {
       readonly kind: 'unavailable';
       readonly reason: GoogleAuthUnavailableReason;
-      readonly pesan: string;
+      readonly message: string;
     }
   | {
       readonly kind: 'error';
-      readonly pesan: string;
+      readonly message: string;
     };
 
 export interface GoogleSigninLike {
-  readonly configure: (options: { readonly webClientId: string }) => void;
+  readonly configure: (options?: { readonly webClientId?: string }) => void;
   readonly hasPlayServices?: (options?: {
     readonly showPlayServicesUpdateDialog: boolean;
   }) => Promise<boolean>;
@@ -49,6 +49,11 @@ export interface GoogleSigninModuleLike {
 }
 
 export interface SignInWithGoogleAccountOptions {
+  readonly webClientId?: string;
+  readonly googleModule?: GoogleSigninModuleLike | null;
+}
+
+export interface SignOutGoogleAccountOptions {
   readonly webClientId?: string;
   readonly googleModule?: GoogleSigninModuleLike | null;
 }
@@ -97,7 +102,7 @@ export async function signInWithGoogleAccount({
     return {
       kind: 'unavailable',
       reason: 'missing_client_id',
-      pesan: MISSING_CLIENT_ID_MESSAGE,
+      message: MISSING_CLIENT_ID_MESSAGE,
     };
   }
 
@@ -112,7 +117,7 @@ export async function signInWithGoogleAccount({
     return {
       kind: 'unavailable',
       reason: 'unsupported_runtime',
-      pesan: UNSUPPORTED_RUNTIME_MESSAGE,
+      message: UNSUPPORTED_RUNTIME_MESSAGE,
     };
   }
 
@@ -138,7 +143,7 @@ export async function signInWithGoogleAccount({
     if (idToken.length === 0) {
       return {
         kind: 'error',
-        pesan: MISSING_ID_TOKEN_MESSAGE,
+        message: MISSING_ID_TOKEN_MESSAGE,
       };
     }
 
@@ -158,40 +163,49 @@ export async function signInWithGoogleAccount({
       return {
         kind: 'unavailable',
         reason: 'play_services_unavailable',
-        pesan: PLAY_SERVICES_UNAVAILABLE_MESSAGE,
+        message: PLAY_SERVICES_UNAVAILABLE_MESSAGE,
       };
     }
 
     if (code !== null && code === codes?.IN_PROGRESS) {
       return {
         kind: 'error',
-        pesan: IN_PROGRESS_MESSAGE,
+        message: IN_PROGRESS_MESSAGE,
       };
     }
 
     return {
       kind: 'error',
-      pesan: GENERIC_GOOGLE_ERROR_MESSAGE,
+      message: GENERIC_GOOGLE_ERROR_MESSAGE,
     };
   }
 }
 
 /**
  * Best-effort sign-out from the native Google SDK so the account chooser appears on next login.
- * Never throws and never blocks local session deletion.
+ * Always calls configure() first because Android requires configuration after an app restart
+ * even when signIn() was never called in the current process. Never throws.
  */
-export async function signOutGoogleAccount(
-  googleModule?: GoogleSigninModuleLike | null
-): Promise<void> {
+export async function signOutGoogleAccount({
+  webClientId,
+  googleModule,
+}: SignOutGoogleAccountOptions = {}): Promise<void> {
   const mod =
     googleModule !== undefined ? googleModule : loadNativeGoogleSignin();
-  const signOutFn = mod?.GoogleSignin?.signOut;
-  if (typeof signOutFn !== 'function') {
+  const googleSignin = mod?.GoogleSignin;
+  if (!googleSignin || typeof googleSignin.signOut !== 'function') {
     return;
   }
 
   try {
-    await signOutFn();
+    if (typeof googleSignin.configure === 'function') {
+      const trimmedClientId = webClientId?.trim() ?? '';
+      googleSignin.configure(
+        trimmedClientId.length > 0 ? { webClientId: trimmedClientId } : {}
+      );
+    }
+
+    await googleSignin.signOut();
   } catch {
     // Ignore native SDK sign-out errors; local server token removal is authoritative.
   }

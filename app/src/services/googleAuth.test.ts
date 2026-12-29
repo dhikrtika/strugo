@@ -4,8 +4,8 @@ import {
   type GoogleSigninModuleLike,
 } from './googleAuth';
 
-const FAKE_WEB_CLIENT_ID = '1234567890-contoh.apps.googleusercontent.com';
-const FAKE_ID_TOKEN = 'contoh-token-id-google';
+const FAKE_WEB_CLIENT_ID = '1234567890-sample.apps.googleusercontent.com';
+const FAKE_ID_TOKEN = 'sample-google-id-token';
 
 function createMockGoogleModule(
   overrides: Partial<NonNullable<GoogleSigninModuleLike['GoogleSignin']>> = {}
@@ -34,7 +34,7 @@ describe('googleAuth', () => {
     jest.restoreAllMocks();
   });
 
-  it('mengembalikan idToken saat login Google berhasil tanpa mencatat log', async () => {
+  it('returns idToken on successful Google Sign-In without logging anything', async () => {
     const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
     const infoSpy = jest.spyOn(console, 'info').mockImplementation(() => {});
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -64,7 +64,7 @@ describe('googleAuth', () => {
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
-  it('mengembalikan cancelled saat pengguna membatalkan lembar Google Sign-In', async () => {
+  it('returns cancelled when the user cancels the Google Sign-In sheet', async () => {
     const mod = createMockGoogleModule({
       signIn: jest.fn().mockResolvedValue({
         type: 'cancelled',
@@ -80,7 +80,7 @@ describe('googleAuth', () => {
     expect(result).toEqual({ kind: 'cancelled' });
   });
 
-  it('mengembalikan cancelled saat SDK melempar kode SIGN_IN_CANCELLED', async () => {
+  it('returns cancelled when the SDK throws SIGN_IN_CANCELLED', async () => {
     const cancelError = Object.assign(new Error('Cancelled'), {
       code: 'SIGN_IN_CANCELLED',
     });
@@ -96,7 +96,7 @@ describe('googleAuth', () => {
     expect(result).toEqual({ kind: 'cancelled' });
   });
 
-  it('mengembalikan unavailable saat EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID belum diatur', async () => {
+  it('returns unavailable when EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID is missing', async () => {
     const mod = createMockGoogleModule();
 
     const result = await signInWithGoogleAccount({
@@ -107,12 +107,12 @@ describe('googleAuth', () => {
     expect(result.kind).toBe('unavailable');
     if (result.kind === 'unavailable') {
       expect(result.reason).toBe('missing_client_id');
-      expect(result.pesan).toContain('EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID');
+      expect(result.message).toContain('EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID');
     }
     expect(mod.GoogleSignin?.signIn).not.toHaveBeenCalled();
   });
 
-  it('mengembalikan unavailable saat modul native tidak tersedia di runtime', async () => {
+  it('returns unavailable when the native module is absent at runtime', async () => {
     const result = await signInWithGoogleAccount({
       webClientId: FAKE_WEB_CLIENT_ID,
       googleModule: null,
@@ -124,7 +124,7 @@ describe('googleAuth', () => {
     }
   });
 
-  it('mengembalikan error yang aman tanpa membocorkan detail saat SDK gagal', async () => {
+  it('returns a safe generic error without leaking raw SDK details', async () => {
     const mod = createMockGoogleModule({
       signIn: jest
         .fn()
@@ -142,17 +142,68 @@ describe('googleAuth', () => {
 
     expect(result.kind).toBe('error');
     if (result.kind === 'error') {
-      expect(result.pesan).not.toContain('secret-token');
-      expect(result.pesan).toMatch(/Gagal masuk dengan Google/i);
+      expect(result.message).not.toContain('secret-token');
+      expect(result.message).toMatch(/Gagal masuk dengan Google/i);
     }
   });
 
-  it('signOutGoogleAccount bersifat best-effort dan tidak melempar error', async () => {
+  it('calls configure() before signOut() on a fresh module where signIn() was never called', async () => {
+    const configureMock = jest.fn();
+    const signOutMock = jest.fn().mockResolvedValue(null);
+    const mod = createMockGoogleModule({
+      configure: configureMock,
+      signOut: signOutMock,
+    });
+
+    await signOutGoogleAccount({
+      webClientId: FAKE_WEB_CLIENT_ID,
+      googleModule: mod,
+    });
+
+    expect(mod.GoogleSignin?.signIn).not.toHaveBeenCalled();
+    expect(configureMock).toHaveBeenCalledTimes(1);
+    expect(configureMock).toHaveBeenCalledWith({
+      webClientId: FAKE_WEB_CLIENT_ID,
+    });
+    expect(signOutMock).toHaveBeenCalledTimes(1);
+    expect(configureMock.mock.invocationCallOrder[0]).toBeLessThan(
+      signOutMock.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('still calls configure({}) before signOut() when webClientId is omitted', async () => {
+    const configureMock = jest.fn();
+    const signOutMock = jest.fn().mockResolvedValue(null);
+    const mod = createMockGoogleModule({
+      configure: configureMock,
+      signOut: signOutMock,
+    });
+
+    await signOutGoogleAccount({
+      googleModule: mod,
+    });
+
+    expect(configureMock).toHaveBeenCalledWith({});
+    expect(signOutMock).toHaveBeenCalledTimes(1);
+    expect(configureMock.mock.invocationCallOrder[0]).toBeLessThan(
+      signOutMock.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('keeps signOutGoogleAccount best-effort and never throws on SDK errors', async () => {
     const mod = createMockGoogleModule({
       signOut: jest.fn().mockRejectedValue(new Error('SDK signOut failed')),
     });
 
-    await expect(signOutGoogleAccount(mod)).resolves.toBeUndefined();
+    await expect(
+      signOutGoogleAccount({
+        webClientId: FAKE_WEB_CLIENT_ID,
+        googleModule: mod,
+      })
+    ).resolves.toBeUndefined();
+    expect(mod.GoogleSignin?.configure).toHaveBeenCalledWith({
+      webClientId: FAKE_WEB_CLIENT_ID,
+    });
     expect(mod.GoogleSignin?.signOut).toHaveBeenCalledTimes(1);
   });
 });

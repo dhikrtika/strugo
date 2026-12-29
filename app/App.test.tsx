@@ -19,7 +19,7 @@ describe('App', () => {
     }
   });
 
-  it('renders the login screen when no session is stored and EXPO_PUBLIC_API_URL is configured', async () => {
+  it('shows LoginScreen when no stored session exists and EXPO_PUBLIC_API_URL is configured', async () => {
     process.env.EXPO_PUBLIC_API_URL = 'http://10.0.2.2:8000/';
 
     await render(<App />);
@@ -34,10 +34,10 @@ describe('App', () => {
     );
   });
 
-  it('menampilkan layar awal dan alamat server saat sesi aktif dan EXPO_PUBLIC_API_URL diatur', async () => {
+  it('shows HomeScreen and server URL when an active session is present', async () => {
     process.env.EXPO_PUBLIC_API_URL = 'http://10.0.2.2:8000/';
 
-    await render(<StrugoApp authToken="contoh-token-sesi-acak" />);
+    await render(<StrugoApp authToken="sample-session-token" />);
 
     expect(screen.getByText('Strugo')).toBeTruthy();
     expect(screen.getByText('Alamat server')).toBeTruthy();
@@ -46,7 +46,7 @@ describe('App', () => {
     );
   });
 
-  it('renders the missing configuration message when EXPO_PUBLIC_API_URL is unset', async () => {
+  it('shows configuration error when EXPO_PUBLIC_API_URL is not configured', async () => {
     delete process.env.EXPO_PUBLIC_API_URL;
 
     await render(<App />);

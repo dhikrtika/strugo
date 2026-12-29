@@ -1108,7 +1108,8 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     );
     expect(clearStoredSession).toHaveBeenCalledTimes(1);
     expect(onSessionExpired).toHaveBeenCalledWith(
-      'Sesi berakhir. Silakan masuk lagi.'
+      'Sesi berakhir. Silakan masuk lagi.',
+      FAKE_TOKEN_A
     );
     await authRender.unmount();
 

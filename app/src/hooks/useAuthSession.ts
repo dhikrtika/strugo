@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, type AppStateStatus } from 'react-native';
 
-import { loginWithGoogle, logoutSession } from '../services/authApi';
+import {
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  loginWithGoogle,
+  logoutSession,
+} from '../services/authApi';
 import {
   signInWithGoogleAccount as defaultSignInWithGoogleAccount,
   signOutGoogleAccount as defaultSignOutGoogleAccount,
@@ -27,11 +32,11 @@ export type AuthStatus = 'hydrating' | 'signed_out' | 'signed_in';
 export type AuthBanner =
   | {
       readonly kind: 'error';
-      readonly pesan: string;
+      readonly message: string;
     }
   | {
       readonly kind: 'session_expired';
-      readonly pesan: string;
+      readonly message: string;
     };
 
 export interface UseAuthSessionOptions {
@@ -40,14 +45,17 @@ export interface UseAuthSessionOptions {
   readonly initialSession?: AuthSession | null;
   readonly loadStoredSession?: () => Promise<AuthSession | null>;
   readonly saveStoredSession?: (session: AuthSession) => Promise<void>;
-  readonly clearStoredSession?: () => Promise<void>;
+  readonly clearStoredSession?: () => Promise<boolean | void>;
   readonly signInGoogleAccount?: (options: {
     readonly webClientId?: string;
   }) => Promise<GoogleSignInResult>;
-  readonly signOutGoogleAccount?: () => Promise<void>;
+  readonly signOutGoogleAccount?: (options?: {
+    readonly webClientId?: string;
+  }) => Promise<void>;
   readonly loginApi?: typeof loginWithGoogle;
   readonly logoutApi?: typeof logoutSession;
   readonly getNowMs?: () => number;
+  readonly requestTimeoutMs?: number;
 }
 
 export interface AuthSessionController {
@@ -58,7 +66,7 @@ export interface AuthSessionController {
   readonly banner: AuthBanner | null;
   readonly signInWithGoogle: () => Promise<void>;
   readonly signOut: () => Promise<void>;
-  readonly handleSessionExpired: () => void;
+  readonly handleSessionExpired: (rejectedToken: string) => boolean;
 }
 
 function resolveInitialState(
@@ -69,7 +77,10 @@ function resolveInitialState(
     return { status: 'hydrating', session: null };
   }
 
-  if (initialSession !== null && !isSessionExpired(initialSession, getNowMs())) {
+  if (
+    initialSession !== null &&
+    !isSessionExpired(initialSession, getNowMs())
+  ) {
     return { status: 'signed_in', session: initialSession };
   }
 
@@ -88,6 +99,7 @@ export function useAuthSession({
   loginApi = loginWithGoogle,
   logoutApi = logoutSession,
   getNowMs = Date.now,
+  requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
 }: UseAuthSessionOptions): AuthSessionController {
   const initialState = resolveInitialState(initialSession, getNowMs);
 
@@ -102,16 +114,69 @@ export function useAuthSession({
   const sessionRef = useRef<AuthSession | null>(initialState.session);
   const signingInRef = useRef(false);
   const signingOutRef = useRef(false);
-  const revisionRef = useRef(0);
+  const clearingSessionRef = useRef(false);
+  const actionRevisionRef = useRef(0);
+  const loginAbortControllerRef = useRef<AbortController | null>(null);
   const hasHydratedRef = useRef(initialSession !== undefined);
+  const prevInitialSessionRef = useRef<AuthSession | null | undefined>(
+    initialSession
+  );
   const mountedRef = useRef(true);
+
+  const abortInFlightLogin = useCallback(() => {
+    const controller = loginAbortControllerRef.current;
+    if (controller) {
+      loginAbortControllerRef.current = null;
+      controller.abort();
+    }
+  }, []);
+
+  const safeClearStoredSession = useCallback(async () => {
+    try {
+      await clearStoredSession();
+    } catch {
+      // Never block local sign-out or session cleanup if storage throws.
+    }
+  }, [clearStoredSession]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      actionRevisionRef.current += 1;
+      abortInFlightLogin();
     };
-  }, []);
+  }, [abortInFlightLogin]);
+
+  // Keep controlled/injected initialSession in sync when callers switch accounts in tests.
+  useEffect(() => {
+    if (initialSession === undefined) {
+      return;
+    }
+
+    const prev = prevInitialSessionRef.current;
+    if (
+      prev?.token === initialSession?.token &&
+      prev?.kedaluwarsa_pada === initialSession?.kedaluwarsa_pada
+    ) {
+      return;
+    }
+
+    prevInitialSessionRef.current = initialSession;
+    actionRevisionRef.current += 1;
+    abortInFlightLogin();
+    signingInRef.current = false;
+    signingOutRef.current = false;
+    clearingSessionRef.current = false;
+
+    const nextState = resolveInitialState(initialSession, getNowMs);
+    sessionRef.current = nextState.session;
+    setSession(nextState.session);
+    setStatus(nextState.status);
+    setIsSigningIn(false);
+    setIsSigningOut(false);
+    setBanner(null);
+  }, [abortInFlightLogin, getNowMs, initialSession]);
 
   useEffect(() => {
     if (hasHydratedRef.current) {
@@ -119,7 +184,7 @@ export function useAuthSession({
     }
     hasHydratedRef.current = true;
 
-    const currentRevision = revisionRef.current;
+    const currentRevision = actionRevisionRef.current;
 
     const hydrate = async () => {
       let stored: AuthSession | null = null;
@@ -129,7 +194,7 @@ export function useAuthSession({
         stored = null;
       }
 
-      if (!mountedRef.current || revisionRef.current !== currentRevision) {
+      if (!mountedRef.current || actionRevisionRef.current !== currentRevision) {
         return;
       }
 
@@ -141,8 +206,11 @@ export function useAuthSession({
       }
 
       if (isSessionExpired(stored, getNowMs())) {
-        await clearStoredSession();
-        if (!mountedRef.current || revisionRef.current !== currentRevision) {
+        await safeClearStoredSession();
+        if (
+          !mountedRef.current ||
+          actionRevisionRef.current !== currentRevision
+        ) {
           return;
         }
         sessionRef.current = null;
@@ -159,10 +227,75 @@ export function useAuthSession({
     };
 
     void hydrate();
-  }, [clearStoredSession, getNowMs, loadStoredSession]);
+  }, [getNowMs, loadStoredSession, safeClearStoredSession]);
+
+  const handleSessionExpired = useCallback(
+    (rejectedToken: string): boolean => {
+      const trimmedRejectedToken = rejectedToken.trim();
+      const activeToken = sessionRef.current?.token ?? null;
+
+      // Ignore stale 401 callbacks from an earlier account or while local sign-out is running.
+      if (
+        clearingSessionRef.current ||
+        trimmedRejectedToken.length === 0 ||
+        activeToken === null ||
+        activeToken !== trimmedRejectedToken
+      ) {
+        return false;
+      }
+
+      actionRevisionRef.current += 1;
+      abortInFlightLogin();
+      sessionRef.current = null;
+      signingInRef.current = false;
+      signingOutRef.current = false;
+      clearingSessionRef.current = false;
+
+      void safeClearStoredSession();
+
+      if (mountedRef.current) {
+        setSession(null);
+        setIsSigningIn(false);
+        setIsSigningOut(false);
+        setStatus('signed_out');
+        setBanner({
+          kind: 'session_expired',
+          message: SESSION_EXPIRED_BANNER_MESSAGE,
+        });
+      }
+
+      return true;
+    },
+    [abortInFlightLogin, safeClearStoredSession]
+  );
+
+  // Re-check local session expiry whenever the app returns to the foreground.
+  useEffect(() => {
+    const subscription = AppState.addEventListener(
+      'change',
+      (nextAppState: AppStateStatus) => {
+        if (nextAppState !== 'active') {
+          return;
+        }
+
+        const activeSession = sessionRef.current;
+        if (!activeSession || clearingSessionRef.current) {
+          return;
+        }
+
+        if (isSessionExpired(activeSession, getNowMs())) {
+          handleSessionExpired(activeSession.token);
+        }
+      }
+    );
+
+    return () => {
+      subscription.remove();
+    };
+  }, [getNowMs, handleSessionExpired]);
 
   const signInWithGoogle = useCallback(async () => {
-    if (signingInRef.current || signingOutRef.current) {
+    if (signingInRef.current || clearingSessionRef.current) {
       return;
     }
 
@@ -170,14 +303,21 @@ export function useAuthSession({
     if (!normalizedApiUrl) {
       setBanner({
         kind: 'error',
-        pesan: MISSING_API_URL_MESSAGE,
+        message: MISSING_API_URL_MESSAGE,
       });
       return;
     }
 
     signingInRef.current = true;
-    const actionRevision = revisionRef.current + 1;
-    revisionRef.current = actionRevision;
+    signingOutRef.current = false;
+    const actionRevision = actionRevisionRef.current + 1;
+    actionRevisionRef.current = actionRevision;
+
+    abortInFlightLogin();
+    const loginController = new AbortController();
+    loginAbortControllerRef.current = loginController;
+
+    setIsSigningOut(false);
     setIsSigningIn(true);
     setBanner(null);
 
@@ -186,7 +326,7 @@ export function useAuthSession({
         webClientId: googleWebClientId,
       });
 
-      if (!mountedRef.current || revisionRef.current !== actionRevision) {
+      if (!mountedRef.current || actionRevisionRef.current !== actionRevision) {
         return;
       }
 
@@ -200,7 +340,7 @@ export function useAuthSession({
       ) {
         setBanner({
           kind: 'error',
-          pesan: googleResult.pesan,
+          message: googleResult.message,
         });
         return;
       }
@@ -208,16 +348,23 @@ export function useAuthSession({
       const apiResult = await loginApi({
         apiUrl: normalizedApiUrl,
         idToken: googleResult.idToken,
+        timeoutMs: requestTimeoutMs,
+        signal: loginController.signal,
+        getNowMs,
       });
 
-      if (!mountedRef.current || revisionRef.current !== actionRevision) {
+      if (!mountedRef.current || actionRevisionRef.current !== actionRevision) {
+        return;
+      }
+
+      if (apiResult.kind === 'aborted') {
         return;
       }
 
       if (apiResult.kind !== 'success') {
         setBanner({
           kind: 'error',
-          pesan: apiResult.pesan,
+          message: apiResult.message,
         });
         return;
       }
@@ -225,16 +372,25 @@ export function useAuthSession({
       try {
         await saveStoredSession(apiResult.session);
       } catch {
-        if (mountedRef.current && revisionRef.current === actionRevision) {
+        if (
+          mountedRef.current &&
+          actionRevisionRef.current === actionRevision
+        ) {
           setBanner({
             kind: 'error',
-            pesan: SAVE_SESSION_ERROR_MESSAGE,
+            message: SAVE_SESSION_ERROR_MESSAGE,
           });
         }
         return;
       }
 
-      if (!mountedRef.current || revisionRef.current !== actionRevision) {
+      if (!mountedRef.current || actionRevisionRef.current !== actionRevision) {
+        // Prevent a cancelled or superseded login from leaving an orphaned session in SecureStore.
+        if (!mountedRef.current || sessionRef.current === null) {
+          void safeClearStoredSession();
+        } else {
+          void saveStoredSession(sessionRef.current).catch(() => undefined);
+        }
         return;
       }
 
@@ -243,82 +399,106 @@ export function useAuthSession({
       setBanner(null);
       setStatus('signed_in');
     } finally {
-      signingInRef.current = false;
-      if (mountedRef.current) {
-        setIsSigningIn(false);
+      if (loginAbortControllerRef.current === loginController) {
+        loginAbortControllerRef.current = null;
+      }
+      if (actionRevisionRef.current === actionRevision) {
+        signingInRef.current = false;
+        if (mountedRef.current) {
+          setIsSigningIn(false);
+        }
       }
     }
   }, [
+    abortInFlightLogin,
     apiUrl,
+    getNowMs,
     googleWebClientId,
     loginApi,
+    requestTimeoutMs,
+    safeClearStoredSession,
     saveStoredSession,
     signInGoogleAccount,
   ]);
 
   const signOut = useCallback(async () => {
-    if (signingOutRef.current || signingInRef.current) {
+    if (signingOutRef.current) {
       return;
     }
 
     signingOutRef.current = true;
-    const actionRevision = revisionRef.current + 1;
-    revisionRef.current = actionRevision;
+    clearingSessionRef.current = true;
+    const actionRevision = actionRevisionRef.current + 1;
+    actionRevisionRef.current = actionRevision;
+
+    abortInFlightLogin();
+    signingInRef.current = false;
+
     const activeToken = sessionRef.current?.token ?? null;
     const normalizedApiUrl = apiUrl?.trim() ?? '';
 
-    setIsSigningOut(true);
+    if (mountedRef.current) {
+      setIsSigningIn(false);
+      setIsSigningOut(true);
+    }
 
     try {
+      // Wipe local storage FIRST so force-closing the app during a slow server
+      // logout can never log the user back in on reopen.
+      await safeClearStoredSession();
+
+      if (!mountedRef.current || actionRevisionRef.current !== actionRevision) {
+        return;
+      }
+
+      clearingSessionRef.current = false;
+      sessionRef.current = null;
+      setSession(null);
+      setBanner(null);
+      setStatus('signed_out');
+
+      // Notify the server and native Google SDK in parallel after local logout is complete.
+      const remoteTasks: Promise<unknown>[] = [];
+
       if (activeToken && normalizedApiUrl) {
-        try {
-          await logoutApi({
+        remoteTasks.push(
+          logoutApi({
             apiUrl: normalizedApiUrl,
             token: activeToken,
-          });
-        } catch {
-          // Local session must still be deleted regardless of server or network failures.
+            timeoutMs: requestTimeoutMs,
+          }).catch(() => undefined)
+        );
+      }
+
+      remoteTasks.push(
+        Promise.resolve()
+          .then(() =>
+            signOutGoogleAccount({
+              webClientId: googleWebClientId,
+            })
+          )
+          .catch(() => undefined)
+      );
+
+      await Promise.all(remoteTasks);
+    } finally {
+      if (actionRevisionRef.current === actionRevision) {
+        clearingSessionRef.current = false;
+        signingOutRef.current = false;
+        if (mountedRef.current) {
+          setIsSigningOut(false);
         }
       }
-
-      try {
-        await signOutGoogleAccount();
-      } catch {
-        // Best-effort Google SDK sign-out; never block local session cleanup.
-      }
-    } finally {
-      await clearStoredSession();
-      sessionRef.current = null;
-      signingOutRef.current = false;
-
-      if (mountedRef.current) {
-        setSession(null);
-        setBanner(null);
-        setStatus('signed_out');
-        setIsSigningOut(false);
-      }
     }
-  }, [apiUrl, clearStoredSession, logoutApi, signOutGoogleAccount]);
-
-  const handleSessionExpired = useCallback(() => {
-    revisionRef.current += 1;
-    sessionRef.current = null;
-    signingInRef.current = false;
-    signingOutRef.current = false;
-
-    void clearStoredSession();
-
-    if (mountedRef.current) {
-      setSession(null);
-      setIsSigningIn(false);
-      setIsSigningOut(false);
-      setStatus('signed_out');
-      setBanner({
-        kind: 'session_expired',
-        pesan: SESSION_EXPIRED_BANNER_MESSAGE,
-      });
-    }
-  }, [clearStoredSession]);
+  }, [
+    abortInFlightLogin,
+    apiUrl,
+    googleWebClientId,
+    logoutApi,
+    requestTimeoutMs,
+    safeClearStoredSession,
+    signOutGoogleAccount,
+  ]);
 
   return {
     status,

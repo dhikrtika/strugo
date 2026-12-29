@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useShareIntent } from 'expo-share-intent';
@@ -17,7 +17,10 @@ import {
 } from './src/hooks/useReceiptShareFlow';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { LoginScreen } from './src/screens/LoginScreen';
-import { type loginWithGoogle, type logoutSession } from './src/services/authApi';
+import {
+  type loginWithGoogle,
+  type logoutSession,
+} from './src/services/authApi';
 import { type GoogleSignInResult } from './src/services/googleAuth';
 import { type ImageTextExtractor } from './src/services/ocr';
 import {
@@ -39,16 +42,20 @@ const FALLBACK_METRICS: Metrics = {
 };
 
 const INJECTED_SESSION_EXPIRY = '2099-01-01T00:00:00Z';
+const SIGNED_OUT_SHARE_NOTICE =
+  'Masuk dulu untuk menyimpan struk. Setelah masuk, bagikan ulang struk ini ke Strugo.';
 
 export interface AppProps {
   readonly authToken?: string | null;
   readonly loadStoredSession?: () => Promise<AuthSession | null>;
   readonly saveStoredSession?: (session: AuthSession) => Promise<void>;
-  readonly clearStoredSession?: () => Promise<void>;
+  readonly clearStoredSession?: () => Promise<boolean | void>;
   readonly signInGoogleAccount?: (options: {
     readonly webClientId?: string;
   }) => Promise<GoogleSignInResult>;
-  readonly signOutGoogleAccount?: () => Promise<void>;
+  readonly signOutGoogleAccount?: (options?: {
+    readonly webClientId?: string;
+  }) => Promise<void>;
   readonly loginApi?: typeof loginWithGoogle;
   readonly logoutApi?: typeof logoutSession;
   readonly getNowMs?: () => number;
@@ -58,7 +65,10 @@ export interface AppProps {
   readonly createRequestId?: () => string;
   readonly getTodayLocalDate?: () => string;
   readonly requestTimeoutMs?: number;
-  readonly onSessionExpired?: (message: string) => void;
+  readonly onSessionExpired?: (
+    message: string,
+    rejectedToken?: string
+  ) => void;
   readonly onOpenManualInput?: (reason: ManualFallbackReason) => void;
 }
 
@@ -115,6 +125,7 @@ export function StrugoApp({
     loginApi,
     logoutApi,
     getNowMs,
+    requestTimeoutMs,
   });
 
   const {
@@ -127,6 +138,10 @@ export function StrugoApp({
     signOut,
     handleSessionExpired,
   } = auth;
+
+  const [signedOutShareNotice, setSignedOutShareNotice] = useState<
+    string | null
+  >(null);
 
   const {
     hasShareIntent,
@@ -148,9 +163,11 @@ export function StrugoApp({
   }, [cleanupCachedImage]);
 
   const handleReceiptSessionExpired = useCallback(
-    (message: string) => {
-      handleSessionExpired();
-      onSessionExpired?.(message);
+    (message: string, rejectedToken: string) => {
+      const didExpireActiveSession = handleSessionExpired(rejectedToken);
+      if (didExpireActiveSession) {
+        onSessionExpired?.(message, rejectedToken);
+      }
     },
     [handleSessionExpired, onSessionExpired]
   );
@@ -176,11 +193,24 @@ export function StrugoApp({
     onOpenManualInput,
   });
 
+  const prevAuthStatusRef = useRef(authStatus);
+
+  // Clear any stale signed-out share notice or receipt state on login/logout transitions.
   useEffect(() => {
-    if (authStatus === 'signed_in' && receiptState.status === 'auth_required') {
+    const statusChanged = prevAuthStatusRef.current !== authStatus;
+    prevAuthStatusRef.current = authStatus;
+
+    if (isSigningOut) {
+      setSignedOutShareNotice(null);
+      resetReceiptFlow();
+      return;
+    }
+
+    if (statusChanged && authStatus === 'signed_in') {
+      setSignedOutShareNotice(null);
       resetReceiptFlow();
     }
-  }, [authStatus, receiptState.status, resetReceiptFlow]);
+  }, [authStatus, isSigningOut, resetReceiptFlow]);
 
   useEffect(() => {
     if (!hasShareIntent) {
@@ -206,6 +236,21 @@ export function StrugoApp({
     const allSharedFileUris = extractAllSharedFileUris(shareIntent);
     resetShareIntent();
 
+    // Never start or retain Share processing while signing out or when not signed in.
+    if (isSigningOut || authStatus !== 'signed_in') {
+      for (const fileUri of allSharedFileUris) {
+        void cleanupCachedImageRef.current(fileUri);
+      }
+      resetReceiptFlow();
+
+      if (!isSigningOut && authStatus === 'signed_out' && sharedImage) {
+        setSignedOutShareNotice(SIGNED_OUT_SHARE_NOTICE);
+      } else {
+        setSignedOutShareNotice(null);
+      }
+      return;
+    }
+
     if (sharedImage) {
       for (const fileUri of allSharedFileUris) {
         if (fileUri !== sharedImage.uri) {
@@ -222,8 +267,10 @@ export function StrugoApp({
   }, [
     authStatus,
     hasShareIntent,
+    isSigningOut,
     processSharedImage,
     reportUnsupportedShare,
+    resetReceiptFlow,
     resetShareIntent,
     shareIntent,
   ]);
@@ -235,12 +282,32 @@ export function StrugoApp({
 
     lastHandledShareFingerprintRef.current = null;
     resetShareIntent();
+
+    if (authStatus !== 'signed_in' || isSigningOut) {
+      setSignedOutShareNotice(null);
+      resetReceiptFlow();
+      return;
+    }
+
     reportUnsupportedShare(
       'Gagal menerima gambar dari menu Bagikan. Coba bagikan ulang gambar struk.'
     );
-  }, [authStatus, reportUnsupportedShare, resetShareIntent, shareIntentError]);
+  }, [
+    authStatus,
+    isSigningOut,
+    reportUnsupportedShare,
+    resetReceiptFlow,
+    resetShareIntent,
+    shareIntentError,
+  ]);
+
+  const handleSignInPress = useCallback(() => {
+    setSignedOutShareNotice(null);
+    void signInWithGoogle();
+  }, [signInWithGoogle]);
 
   const handleSignOut = useCallback(() => {
+    setSignedOutShareNotice(null);
     resetReceiptFlow();
     void signOut();
   }, [resetReceiptFlow, signOut]);
@@ -275,17 +342,12 @@ export function StrugoApp({
       ) : (
         <LoginScreen
           authNotice={
-            receiptState.status === 'auth_required' &&
-            authBanner?.kind !== 'session_expired'
-              ? receiptState.message
-              : null
+            authBanner?.kind !== 'session_expired' ? signedOutShareNotice : null
           }
           banner={authBanner}
           envResult={envResult}
           isSigningIn={isSigningIn}
-          onSignInPress={() => {
-            void signInWithGoogle();
-          }}
+          onSignInPress={handleSignInPress}
         />
       )}
       <StatusBar style="dark" />

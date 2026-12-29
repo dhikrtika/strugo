@@ -2,6 +2,7 @@ import {
   clearSession,
   isSessionExpired,
   loadSession,
+  parseAuthSession,
   saveSession,
   SESSION_STORAGE_KEY,
   type AuthSession,
@@ -9,7 +10,7 @@ import {
 } from './sessionStorage';
 
 const FAKE_SESSION: AuthSession = {
-  token: 'contoh-token-sesi-acak',
+  token: 'sample-random-session-token',
   kedaluwarsa_pada: '2027-01-27T05:00:00Z',
 };
 
@@ -38,7 +39,7 @@ describe('sessionStorage', () => {
     jest.restoreAllMocks();
   });
 
-  it('menyimpan, memuat, dan menghapus sesi lewat penyimpanan aman tanpa mencatat token ke log', async () => {
+  it('saves, loads, and clears a session via secure storage without logging tokens', async () => {
     const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
     const infoSpy = jest.spyOn(console, 'info').mockImplementation(() => {});
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -55,7 +56,7 @@ describe('sessionStorage', () => {
     const loaded = await loadSession(store);
     expect(loaded).toEqual(FAKE_SESSION);
 
-    await clearSession(store);
+    await expect(clearSession(store)).resolves.toBe(true);
     expect(store.deleteItemAsync).toHaveBeenCalledWith(SESSION_STORAGE_KEY);
     expect(await loadSession(store)).toBeNull();
 
@@ -65,21 +66,21 @@ describe('sessionStorage', () => {
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
-  it('mengembalikan null jika belum ada sesi tersimpan', async () => {
+  it('returns null when no session is stored', async () => {
     const store = createMemoryStore(null);
 
     await expect(loadSession(store)).resolves.toBeNull();
     expect(store.deleteItemAsync).not.toHaveBeenCalled();
   });
 
-  it('membersihkan data JSON rusak secara aman dan mengembalikan null', async () => {
-    const store = createMemoryStore('{json-rusak');
+  it('clears malformed JSON safely and returns null', async () => {
+    const store = createMemoryStore('{broken-json');
 
     await expect(loadSession(store)).resolves.toBeNull();
     expect(store.deleteItemAsync).toHaveBeenCalledWith(SESSION_STORAGE_KEY);
   });
 
-  it('membersihkan objek sesi yang bentuknya tidak valid (token kosong atau tanggal rusak)', async () => {
+  it('clears sessions with blank tokens or invalid timestamps', async () => {
     const missingTokenStore = createMemoryStore(
       JSON.stringify({ token: '   ', kedaluwarsa_pada: '2027-01-27T05:00:00Z' })
     );
@@ -90,8 +91,8 @@ describe('sessionStorage', () => {
 
     const badDateStore = createMemoryStore(
       JSON.stringify({
-        token: 'contoh-token-sesi-acak',
-        kedaluwarsa_pada: 'bukan-tanggal',
+        token: 'sample-random-session-token',
+        kedaluwarsa_pada: 'not-a-timestamp',
       })
     );
     await expect(loadSession(badDateStore)).resolves.toBeNull();
@@ -100,7 +101,58 @@ describe('sessionStorage', () => {
     );
   });
 
-  it('menangani kegagalan baca dari SecureStore dengan membersihkan dan mengembalikan null', async () => {
+  it('strictly validates ISO-8601 kedaluwarsa_pada with explicit timezone and real calendar dates', () => {
+    expect(
+      parseAuthSession({
+        token: 'sample-token',
+        kedaluwarsa_pada: '2027-01-27T05:00:00Z',
+      })
+    ).toEqual({
+      token: 'sample-token',
+      kedaluwarsa_pada: '2027-01-27T05:00:00Z',
+    });
+
+    expect(
+      parseAuthSession({
+        token: 'sample-token',
+        kedaluwarsa_pada: '2027-01-27T12:00:00.123456+07:00',
+      })
+    ).toEqual({
+      token: 'sample-token',
+      kedaluwarsa_pada: '2027-01-27T12:00:00.123456+07:00',
+    });
+
+    expect(
+      parseAuthSession({
+        token: 'sample-token',
+        kedaluwarsa_pada: '2028-02-29T00:00:00Z',
+      })
+    ).not.toBeNull();
+
+    const invalidTimestamps = [
+      '2026-02-31T00:00:00Z',
+      '2026-13-01T00:00:00Z',
+      '2025-02-29T00:00:00Z',
+      '2027-01-01T00:00:00',
+      '2027-01-01',
+      '2027-01-01 00:00:00Z',
+      '2027-01-01T24:00:00Z',
+      '2027-01-01T00:60:00Z',
+      '2027-01-01T00:00:00+24:00',
+      '2027-01-01T00:00:00+07:60',
+    ];
+
+    for (const invalidTimestamp of invalidTimestamps) {
+      expect(
+        parseAuthSession({
+          token: 'sample-token',
+          kedaluwarsa_pada: invalidTimestamp,
+        })
+      ).toBeNull();
+    }
+  });
+
+  it('handles SecureStore read failures by clearing storage and returning null', async () => {
     const store = createMemoryStore();
     store.getItemAsync.mockRejectedValueOnce(new Error('Keystore error'));
 
@@ -108,23 +160,38 @@ describe('sessionStorage', () => {
     expect(store.deleteItemAsync).toHaveBeenCalledWith(SESSION_STORAGE_KEY);
   });
 
-  it('memeriksa masa berlaku sesi lewat isSessionExpired', () => {
-    const futureNow = Date.parse('2026-12-28T05:00:00Z');
+  it('evaluates session expiry accurately across UTC, explicit offsets, and invalid timestamps', () => {
+    const beforeExpiry = Date.parse('2026-12-28T05:00:00Z');
     const exactExpiry = Date.parse('2027-01-27T05:00:00Z');
-    const pastExpiry = Date.parse('2027-01-28T05:00:00Z');
+    const afterExpiry = Date.parse('2027-01-28T05:00:00Z');
 
-    expect(isSessionExpired(FAKE_SESSION, futureNow)).toBe(false);
+    expect(isSessionExpired(FAKE_SESSION, beforeExpiry)).toBe(false);
     expect(isSessionExpired(FAKE_SESSION, exactExpiry)).toBe(true);
-    expect(isSessionExpired(FAKE_SESSION, pastExpiry)).toBe(true);
+    expect(isSessionExpired(FAKE_SESSION, afterExpiry)).toBe(true);
+
+    // 12:00+07:00 equals 05:00Z.
+    const wibSession: AuthSession = {
+      token: 'sample-token',
+      kedaluwarsa_pada: '2027-01-27T12:00:00+07:00',
+    };
+    expect(isSessionExpired(wibSession, exactExpiry - 1)).toBe(false);
+    expect(isSessionExpired(wibSession, exactExpiry)).toBe(true);
+
     expect(
       isSessionExpired(
-        { token: 'contoh-token-sesi-acak', kedaluwarsa_pada: 'tidak-valid' },
-        futureNow
+        { token: 'sample-token', kedaluwarsa_pada: '2027-01-27T05:00:00' },
+        beforeExpiry
+      )
+    ).toBe(true);
+    expect(
+      isSessionExpired(
+        { token: 'sample-token', kedaluwarsa_pada: '2026-02-31T00:00:00Z' },
+        beforeExpiry
       )
     ).toBe(true);
   });
 
-  it('menolak penyimpanan sesi yang tidak valid', async () => {
+  it('rejects saving an invalid session payload', async () => {
     const store = createMemoryStore();
 
     await expect(
@@ -132,7 +199,43 @@ describe('sessionStorage', () => {
         { token: '', kedaluwarsa_pada: '2027-01-27T05:00:00Z' },
         store
       )
-    ).rejects.toThrow(/tidak valid/i);
+    ).rejects.toThrow(/invalid session/i);
     expect(store.setItemAsync).not.toHaveBeenCalled();
+
+    await expect(
+      saveSession(
+        { token: 'sample-token', kedaluwarsa_pada: '2027-01-01T00:00:00' },
+        store
+      )
+    ).rejects.toThrow(/invalid session/i);
+    expect(store.setItemAsync).not.toHaveBeenCalled();
+  });
+
+  it('retries clearSession() once when deleteItemAsync fails and succeeds on the retry', async () => {
+    const store = createMemoryStore(JSON.stringify(FAKE_SESSION));
+    store.deleteItemAsync
+      .mockRejectedValueOnce(new Error('Transient Keystore failure'))
+      .mockResolvedValueOnce(undefined);
+
+    await expect(clearSession(store)).resolves.toBe(true);
+    expect(store.deleteItemAsync).toHaveBeenCalledTimes(2);
+    expect(store.deleteItemAsync).toHaveBeenNthCalledWith(
+      1,
+      SESSION_STORAGE_KEY
+    );
+    expect(store.deleteItemAsync).toHaveBeenNthCalledWith(
+      2,
+      SESSION_STORAGE_KEY
+    );
+  });
+
+  it('returns false without throwing when clearSession() fails on both attempts', async () => {
+    const store = createMemoryStore(JSON.stringify(FAKE_SESSION));
+    store.deleteItemAsync
+      .mockRejectedValueOnce(new Error('First delete failed'))
+      .mockRejectedValueOnce(new Error('Second delete failed'));
+
+    await expect(clearSession(store)).resolves.toBe(false);
+    expect(store.deleteItemAsync).toHaveBeenCalledTimes(2);
   });
 });

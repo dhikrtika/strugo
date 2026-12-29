@@ -81,7 +81,7 @@ export function LoginScreen({
         {banner?.kind === 'clear_storage_failed' ? (
           <View
             accessibilityRole="alert"
-            style={styles.dangerBanner}
+            style={[styles.dangerBanner, styles.dangerActionBanner]}
             testID="login-clear-storage-warning-banner"
           >
             <Text style={styles.dangerBannerLabel}>
@@ -219,6 +219,9 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     marginBottom: spacing.lg,
   },
+  dangerActionBanner: {
+    borderRadius: radii.card,
+  },
   dangerBannerLabel: {
     ...typography.caption,
     color: colors.dangerText,
@@ -232,9 +235,9 @@ const styles = StyleSheet.create({
     marginTop: spacing.md,
     minHeight: layout.touchMin,
     minWidth: layout.touchMin,
-    borderRadius: radii.control,
+    borderRadius: radii.sm,
     borderWidth: layout.hairline,
-    borderColor: colors.dangerBorder,
+    borderColor: colors.dangerSolid,
     backgroundColor: colors.surface,
     paddingHorizontal: spacing.lg,
     alignItems: 'center',

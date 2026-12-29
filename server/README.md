@@ -8,8 +8,12 @@ Butuh [uv](https://docs.astral.sh/uv/getting-started/installation/). Jalankan da
 
 ```
 uv sync
+cp .env.example .env
+uv run alembic upgrade head
 uv run fastapi dev main.py
 ```
+
+`cp` cukup sekali, untuk membuat setelan di komputermu. `alembic upgrade head` membuat atau memperbarui tabel database, jadi jalankan lagi setiap ada migrasi baru.
 
 Buka http://127.0.0.1:8000/health. Hasilnya `{"status":"ok"}`. Dokumentasi API ada di http://127.0.0.1:8000/docs.
 
@@ -18,3 +22,16 @@ Buka http://127.0.0.1:8000/health. Hasilnya `{"status":"ok"}`. Dokumentasi API a
 ```
 uv run pytest
 ```
+
+Tes memakai database sementara, jadi data di komputermu tidak tersentuh.
+
+## Mengubah tabel
+
+Ubah `models.py`, buat migrasinya, lalu jalankan:
+
+```
+uv run alembic revision --autogenerate -m "add something"
+uv run alembic upgrade head
+```
+
+Baca file baru di `migrations/versions/` sebelum di-commit. Tes gagal kalau `models.py` dan migrasinya tidak cocok.

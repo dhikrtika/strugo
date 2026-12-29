@@ -7,8 +7,8 @@ from json import JSONDecodeError
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from google.auth import jwt
 from google.auth.exceptions import GoogleAuthError, TransportError
-from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -16,7 +16,10 @@ from sqlalchemy.orm import Session
 
 from config import settings
 from database import get_db
+from google_certs import GoogleCertificates
 from models import LoginSession, User, utc_now
+
+certificates = GoogleCertificates()
 
 
 def verify_google_token(token: str) -> str:
@@ -25,8 +28,10 @@ def verify_google_token(token: str) -> str:
         raise HTTPException(401, "google_login_failed")
 
     try:
+        key_id = jwt.decode_header(token).get("kid")
+        request = partial(certificates.get, key_id=key_id)
         claims = id_token.verify_oauth2_token(
-            token, partial(GoogleRequest(), timeout=5), audience=settings.google_client_id
+            token, request, audience=settings.google_client_id
         )
     # google-auth wraps malformed tokens but lets certificate decoding errors through.
     except (TransportError, JSONDecodeError, UnicodeDecodeError):

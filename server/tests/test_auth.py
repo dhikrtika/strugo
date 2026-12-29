@@ -24,6 +24,7 @@ from sqlalchemy import event
 import auth
 from config import Settings, settings
 from database import engine
+from google_certs import GoogleCertificates
 from main import app
 from models import LoginSession, User, utc_now
 
@@ -63,21 +64,25 @@ def google_keys():
 
 @pytest.fixture(autouse=True)
 def fake_download(monkeypatch, google_keys):
+    monkeypatch.setattr(auth, "certificates", GoogleCertificates())
     _, certs = google_keys
+    response = SimpleNamespace(status=200, data=json.dumps(certs).encode(), headers={})
+    fetch = Mock(return_value=response)
 
     def download(self, url, method, timeout):
         assert method == "GET"
         assert 0 < timeout <= 10
-        return SimpleNamespace(status=200, data=json.dumps(certs).encode())
+        return fetch()
 
     monkeypatch.setattr(Request, "__call__", download)
+    return fetch
 
 
 @pytest.fixture
 def google_token(google_keys):
     signer, _ = google_keys
 
-    def sign(**claims):
+    def sign(key_id=None, **claims):
         now = int(utc_now().timestamp())
         payload = {
             "iss": "https://accounts.google.com",
@@ -86,7 +91,7 @@ def google_token(google_keys):
             "exp": now + 3600,
             "sub": "user-a",
         }
-        return jwt.encode(signer, payload | claims).decode()
+        return jwt.encode(signer, payload | claims, key_id=key_id).decode()
 
     return sign
 
@@ -223,7 +228,7 @@ def test_only_sub_identifies_users(db, google_token):
     assert db.query(LoginSession).filter_by(user_id=user.id).count() == 2
 
 
-def test_two_first_logins_create_one_user(db, google_token):
+def test_two_first_logins_create_one_user(db, google_token, fake_download):
     ready = Barrier(2, timeout=5)
 
     def wait_for_both(conn, cursor, statement, parameters, context, executemany):
@@ -239,6 +244,7 @@ def test_two_first_logins_create_one_user(db, google_token):
         event.remove(engine, "before_cursor_execute", wait_for_both)
 
     assert first.status_code == second.status_code == 200
+    fake_download.assert_called_once()
     assert db.query(User).count() == 1
     assert db.query(LoginSession).count() == 2
 
@@ -249,6 +255,72 @@ def assert_login_failed(response):
     assert error["code"] == "google_login_failed"
     assert error["message"]
     assert "fields" not in error
+
+
+def test_unreadable_header_skips_download(fake_download):
+    assert_login_failed(login("a.b.c"))
+    assert_login_failed(login("bm90LWpzb24.e30.AAAA"))
+    fake_download.assert_not_called()
+
+
+def test_reuse_certificates_but_verify_each_token(db, google_token, fake_download):
+    assert login(google_token()).status_code == 200
+    assert_login_failed(login(google_token(aud="wrong")))
+    assert login(google_token(sub="user-b")).status_code == 200
+    fake_download.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "policy, lifetime",
+    [
+        ("", 3600),
+        ("public, max-age=7200", 3600),
+        ("public, max-age=45", 45),
+        ("max-age=0", 0),
+        ("no-store", 0),
+    ],
+)
+def test_certificates_expire(db, google_token, fake_download, policy, lifetime):
+    fake_download.return_value.headers["Cache-Control"] = policy
+    token = google_token()
+    with patch("google_certs.monotonic", return_value=100) as clock:
+        assert login(token).status_code == 200
+        if lifetime:
+            clock.return_value = 100 + lifetime - 1
+            assert login(token).status_code == 200
+            fake_download.assert_called_once()
+        clock.return_value = 100 + lifetime
+        assert login(token).status_code == 200
+        assert fake_download.call_count == 2
+
+
+@patch("google_certs.monotonic", return_value=100)
+def test_refresh_for_new_key_only_once_per_minute(
+    clock, db, google_keys, google_token, fake_download
+):
+    _, certs = google_keys
+    assert login(google_token()).status_code == 200
+    rotated = {**certs, "new-key": certs["test-key"]}
+    fake_download.return_value = SimpleNamespace(
+        status=200, data=json.dumps(rotated).encode(), headers={}
+    )
+    assert login(google_token(key_id="new-key")).status_code == 200
+    for key in ["junk-1", "junk-2"]:
+        assert_login_failed(login(google_token(key_id=key)))
+    assert fake_download.call_count == 2
+    clock.return_value += 60
+    assert_login_failed(login(google_token(key_id="junk-3")))
+    assert fake_download.call_count == 3
+
+
+@pytest.mark.parametrize("status, data", [(503, b"{}"), (200, b"invalid")])
+def test_failed_download_is_retried(db, google_token, fake_download, status, data):
+    bad = SimpleNamespace(status=status, data=data, headers={})
+    fake_download.side_effect = [bad, fake_download.return_value]
+    token = google_token()
+    assert login(token).status_code == 500
+    assert login(token).status_code == 200
+    assert fake_download.call_count == 2
 
 
 def test_bad_signature(db, google_token):

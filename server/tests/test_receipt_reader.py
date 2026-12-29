@@ -114,7 +114,9 @@ def test_long_input(chunk):
 
 
 def test_private_text(caplog, capsys):
-    result = read_pair("No. Ref contoh-rahasia\nTotal Rp500\nLunas")
+    text = "No. Ref contoh-rahasia\nTotal Rp500\nLunas"
+    assert not read_pair(text).is_clear
+    result = read_pair("Bukti Pembayaran\n" + text)
     assert asdict(result) == {"amount": 500, "merchant": None, "spent_on": None, "is_clear": True}
     assert not caplog.records
     assert capsys.readouterr() == ("", "")
@@ -263,7 +265,7 @@ def test_exclusions_after_currency():
     ("GoRide\nTrip summary\nService fee 1000\nVoucher 3000\nAmount paid IDR 13,000\n"
      "18 December 2026", 13000, "GoRide", 18),
     ("GrabFood\nPayment successful\nSate Taichan Senayan\nDelivery fee 5000\n"
-     "Discount 2000\nTotal IDR 43,000\n17 December 2026", 43000, "Sate Taichan Senayan", 17),
+     "Discount 2000\nTotal IDR 43,000\n17 December 2026", 43000, None, 17),
     ("SECURE PARKING\nTarif Parkir: Rp 3.000\n16/12/26\nLunas", 3000, "SECURE PARKING", 16),
     ("FOTOKOPI & PRINT ABADI\nJumlah Bayar Rp25.000\n15/12/26\nLunas",
      25000, "FOTOKOPI & PRINT ABADI", 15),
@@ -320,7 +322,7 @@ def test_user_receipts(text, amount, merchant, day):
     ("Nominal Rp5000\nBiaya admin Rp0\nLunas", 5000), ("Jumlah 5000\nDiskon -Rp500", None),
     ("Subtotal 8000\nLunas", 8000), ("Sub total 8000\nVoucher Rp500", None),
     ("Subtotal 8000\nTax 0", None), ("Subtotal 8000\nOngkos kirim Rp500", None),
-    ("Total tagihan 7000\nDibayar 6000", 6000), ("Total 5000\nBayar 5000\nLunas", 5000),
+    ("Total tagihan 7000\nDibayar 6000", None), ("Total 5000\nBayar 5000\nLunas", 5000),
 ])
 def test_payment_evidence(text, expected):
     assert read_pair(text).amount == expected
@@ -357,7 +359,7 @@ def test_status_in_name_or_advice(name):
     text = f"Pembayaran berhasil\n{name}\nTotal Rp500\nJika transaksi gagal, hubungi kami"
     result = read_receipt(text)
     assert result.is_clear is False
-    assert result.merchant == name
+    assert result.merchant == (None if name == "Batal Lapar" else name)
 
 
 @pytest.mark.parametrize("line, total, amount", [
@@ -618,7 +620,9 @@ def test_merchant_evidence(text, expected):
 ])
 def test_only_transaction_headings_can_introduce_dates(heading):
     result = read_pair(f"{heading}\n04/09/2026\nTotal Rp18.700\nLunas")
-    assert (result.amount, result.spent_on) == (18700, None)
+    amount = None if heading in ("Batas pembayaran", "Payment deadline") else 18700
+    assert (result.amount, result.spent_on) == (amount, None)
+    assert not result.is_clear
 
 
 @pytest.mark.parametrize("text, day", [
@@ -824,13 +828,27 @@ def test_deposit_or_return_is_still_not_spending(text):
 @pytest.mark.parametrize("proof", [
     "Lunas", "Transaksi disetujui", "Paid", "Payment completed", "APPROVED",
     "Dibayar 40000", "Total dibayar Rp40.000", "Amount Paid: IDR 40,000",
-    "QRIS: 40.000", "Debit 40.000", "Kartu 40.000", "E-wallet Rp40.000",
-    "OVO Rp40.000", "Bayar pakai GoPay Rp40.000", "Tunai 50000\nKembali 10000",
+    "Tunai 50000\nKembali 10000",
 ])
 def test_payment_proof(proof):
-    result = read_receipt("Total Rp40.000\n" + proof)
+    text = "Total Rp40.000\n" + proof
+    result = read_receipt(text)
     assert result.amount == 40000
-    assert result.is_clear is True
+    assert result.is_clear == (proof in ("Payment completed", "Tunai 50000\nKembali 10000"))
+    assert read_receipt("Toko Biru\n" + text).is_clear
+
+
+@pytest.mark.parametrize("method", [
+    "QRIS: 40.000", "Debit 40.000", "Kartu 40.000", "E-wallet Rp40.000",
+    "OVO Rp40.000", "Bayar pakai GoPay Rp40.000",
+])
+def test_method_needs_a_success_word(method):
+    text = "Total Rp40.000\n" + method
+    result = read_receipt(text)
+    assert result.amount == 40000
+    assert not result.is_clear
+    assert not read_receipt("Toko Biru\n" + text).is_clear
+    assert read_receipt("Toko Biru\n" + text + "\nLunas").is_clear
 
 
 def test_ungrouped_payment_number_opens_form():
@@ -954,8 +972,8 @@ def test_date_below_receipt_heading(heading, printed, day, month):
     ("🧋 Boba Tea House 🍓✨\n6/12/26\nTotal Bayar Rp26.000 😋", 26000, "🧋 Boba Tea House 🍓✨", 6),
     ("TOKO BUKU TOGAMAS\n27/12/26\nPengirim UJI\nTotal 68000", 68000, "TOKO BUKU TOGAMAS", 27),
     ("Halte TransJakarta UI\n18/12/26\nTotal 3500", 3500, "Halte TransJakarta UI", 18),
-    ("Paket Internet Sakti 15GB\n17/12/26\nTotal 55000", 55000, "Paket Internet Sakti 15GB", 17),
-    ("Token Listrik Prabayar\n16/12/26\nTotal 52500", 52500, "Token Listrik Prabayar", 16),
+    ("Paket Internet Sakti 15GB\n17/12/26\nTotal 55000", 55000, None, 17),
+    ("Token Listrik Prabayar\n16/12/26\nTotal 52500", 52500, None, 16),
     ("KIMIA FARMA APOTEK\n15/12/26\nTotal 20500", 20500, "KIMIA FARMA APOTEK", 15),
     ("PERTAMINA SPBU 34-16401\n14/12/26\nTotal 25000", 25000, "PERTAMINA SPBU 34-16401", 14),
     ("FAMILYMART MARGONDA\n12/12/26\nTotal 27000", 27000, "FAMILYMART MARGONDA", 12),
@@ -984,7 +1002,9 @@ def test_paid_user_examples(text, amount, merchant, day):
 ], ids=["M19", "M21"])
 def test_last_month_receipts(name, printed, amount, day):
     grouped = f"{amount:,}".replace(",", ".")
-    clear = read_receipt(f"{name}\n{printed}\nQRIS {grouped}")
+    text = f"{name}\n{printed}\nQRIS {grouped}"
+    assert not read_receipt(text).is_clear
+    clear = read_receipt(text + "\nLunas")
     assert (clear.amount, clear.merchant, clear.spent_on, clear.is_clear) == (
         amount, name, date(2026, 11, day), True,
     )
@@ -1029,9 +1049,10 @@ def test_is_clear_on_valid_receipt_and_unknown_line():
 
 @pytest.mark.parametrize("text, amount, clear", [
     ("STRUK PENJUALAN\nTotal 38.000\nKartu 1234\nAPPROVED", 38000, True),
-    ("TRANSAKSI BERHASIL\nKartu 7842\nTotal Rp78.000", 78000, True),
+    ("TRANSAKSI BERHASIL\nKartu 7842\nTotal Rp78.000", 78000, False),
     ("Toko Pita\nTOTAL 80.000\nQRIS 40.000\nBCA 40.000\nLUNAS", 80000, True),
-    ("Buku Biru\nTotal 75.000\nQRIS 30.000\nMandiri 45.000\nLunas", 75000, True),
+    ("Buku Biru\nTotal 75.000\nQRIS 30.000\nMandiri 45.000\nLunas", 75000, False),
+    ("Merchant: Buku Biru\nTotal 75.000\nQRIS 30.000\nMandiri 45.000\nLunas", 75000, True),
     ("Kedai Rapi\nTotal 60.000\nBRI 20.000\nBNI 40.000\nLunas", 60000, True),
     ("Toko Pita\nTOTAL 80.000\nQRIS 40.000\nBCA 30.000\nLUNAS", None, False),
     ("Toko Pita\nTOTAL 80.000\nQRIS 40.000\nLUNAS", None, False),
@@ -1114,12 +1135,17 @@ def test_unparsed_or_conflicting_date_is_never_clear(text):
 @pytest.mark.parametrize("text", [
     "Pembayaran Berhasil\nDiantar oleh KEMIRI\nTotal Rp44.000",
     "Pembayaran Berhasil\nMitra Pengemudi: KENARI\nTotal Rp19.000",
-    "Transaksi Berhasil\nDari Rekening\nSIRIH\nTotal Rp21.300",
     "Pembayaran berhasil\nNama Driver NIPAH\nTotal dibayar Rp32.000",
 ])
 def test_known_person_detail_keeps_clear_without_merchant(text):
     result = read_receipt(text)
     assert result.is_clear is True
+    assert result.merchant is None
+
+
+def test_sender_is_not_purchase_evidence():
+    result = read_receipt("Transaksi Berhasil\nDari Rekening\nSIRIH\nTotal Rp21.300")
+    assert not result.is_clear
     assert result.merchant is None
 
 
@@ -1173,9 +1199,9 @@ def test_fee_disagreement_not_clear():
 
 
 def test_remaining_bill_zero_stays_clear():
-    result = read_receipt(
-        "Kedai Miring\nTotal 64.000\nKartu debit 32.000\nQRIS 32.000\nSisa tagihan Rp0"
-    )
+    text = "Kedai Miring\nTotal 64.000\nKartu debit 32.000\nQRIS 32.000\nSisa tagihan Rp0"
+    assert not read_receipt(text).is_clear
+    result = read_receipt(text + "\nLunas")
     assert result.is_clear is True
     assert result.amount == 64000
 
@@ -1184,9 +1210,10 @@ def test_unlabelled_name_needs_purchase_evidence():
     # Unknown label "Iuran Bulanan" with only "Berhasil" has no purchase evidence.
     unclear = read_receipt("Iuran Bulanan\nBerhasil\nTotal Rp75.000")
     assert unclear.is_clear is False
-    # With "Pembayaran Berhasil" or a shop word, it is clear.
-    clear_status = read_receipt("Pembayaran Berhasil\nIuran Bulanan\nTotal Rp75.000")
-    assert clear_status.is_clear is True
+    # A successful payment cannot turn arbitrary text into a shop name.
+    unknown = read_receipt("Pembayaran Berhasil\nIuran Bulanan\nTotal Rp75.000")
+    assert not unknown.is_clear
+    assert unknown.merchant is None
     clear_shop = read_receipt("Warung Pagi\nLunas\nTotal Rp75.000")
     assert clear_shop.is_clear is True
     clear_label = read_receipt("Berhasil\nMerchant: Iuran Bulanan\nTotal Rp75.000")

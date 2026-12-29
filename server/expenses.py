@@ -62,7 +62,8 @@ def save_receipt(db: Session, user_id: int, body: ReceiptRequest):
         return expense_data(saved)
 
     receipt = read_receipt(body.text)
-    if not receipt.is_clear or receipt.amount is None:
+    spent_on = receipt.spent_on or body.today
+    if not receipt.is_clear or receipt.amount is None or spent_on - body.today > timedelta(days=1):
         return JSONResponse(
             {"error": {
                 "code": "amount_not_found",
@@ -70,10 +71,6 @@ def save_receipt(db: Session, user_id: int, body: ReceiptRequest):
             }},
             status_code=422,
         )
-
-    spent_on = receipt.spent_on or body.today
-    if spent_on - body.today > timedelta(days=1):
-        spent_on = body.today
 
     if not body.allow_duplicate:
         duplicate = db.scalar(

@@ -143,6 +143,17 @@ def test_unclear_receipt_returns_422_even_when_amount_is_read(db, headers):
     assert db.query(Expense).count() == 0
 
 
+@pytest.mark.parametrize("stamp", [
+    "Tanggal transaksi 2026-12-30", "Tanggal cetak 2026-12-27",
+    "No. Ref 123\n31/11/2026", "28 Des 2026\nTanggal transaksi 27 Nov 2026",
+])
+def test_uncertain_dates_do_not_save_as_today(db, headers, stamp):
+    response = send(headers, text=f"Pembayaran berhasil\nToko Biru\nTotal Rp25.000\n{stamp}")
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "amount_not_found"
+    assert db.query(Expense).count() == 0
+
+
 def test_retry_returns_original_for_this_user_only(db, headers):
     first = send(headers)
     assert first.status_code == 201
@@ -164,14 +175,14 @@ def test_save_after_failed_commit(db, headers, observer, next_user):
         # A shared lock permits INSERT but prevents COMMIT.
         observer.execute("BEGIN")
         observer.execute("SELECT count(*) FROM expenses").fetchone()
-        failed = send(headers, text="Total Rp70.001\nLunas")
+        failed = send(headers, text="Total Rp70.001\nPembayaran Lunas")
         assert failed.status_code == 500
 
     if next_user == "user-a":
-        response = send(headers, text="Total Rp70.001\nLunas")
+        response = send(headers, text="Total Rp70.001\nPembayaran Lunas")
         amount = 70001
     else:
-        response = send(other, text="Total Rp81.000\nLunas", request_id=str(uuid4()))
+        response = send(other, text="Total Rp81.000\nPembayaran Lunas", request_id=str(uuid4()))
         amount = 81000
     assert response.status_code == 201
     rows = observer.execute(
@@ -307,8 +318,8 @@ def test_newest_duplicate_includes_manual_expenses(db, headers):
 
 
 def test_two_missing_merchants_match(db, headers):
-    first = send(headers, text="Total Rp25.000\nLunas")
-    duplicate = send(headers, text="Total Rp25.000\nLunas", request_id=str(uuid4()))
+    first = send(headers, text="Total Rp25.000\nPembayaran Lunas")
+    duplicate = send(headers, text="Total Rp25.000\nPembayaran Lunas", request_id=str(uuid4()))
     assert first.status_code == 201
     assert duplicate.status_code == 409
     assert duplicate.json()["expense"] == first.json()
@@ -318,7 +329,7 @@ def test_two_missing_merchants_match(db, headers):
 @pytest.mark.parametrize("changes", [
     {"text": "WARUNG BU SARI\nTotal Rp25.001\nLunas"},
     {"text": "Warung Bu Sari\nTotal Rp25.000\nLunas"},
-    {"text": "Total Rp25.000\nLunas"},
+    {"text": "Total Rp25.000\nPembayaran Lunas"},
     {"today": "2026-12-27", "text": "WARUNG BU SARI\nTotal Rp25.000\nLunas"},
 ])
 def test_different_expense_is_saved(headers, changes):
@@ -328,13 +339,25 @@ def test_different_expense_is_saved(headers, changes):
 
 @pytest.mark.parametrize("printed, expected", [
     ("", "2026-12-28"), ("2025-12-28", "2025-12-28"),
-    ("2026-12-29", "2026-12-29"), ("2026-12-30", "2026-12-28"),
+    ("2026-12-29", "2026-12-29"),
 ])
 def test_missing_merchant_and_date_fallback(headers, printed, expected):
-    response = send(headers, text=printed + "\nTotal Rp1\nLunas")
+    response = send(headers, text=printed + "\nTotal Rp1\nPembayaran Lunas")
     assert response.status_code == 201
     assert response.json()["merchant"] is None
     assert response.json()["spent_on"] == expected
+
+
+@pytest.mark.parametrize("text", [
+    "Total Rp70.001\nLunas", "Total Rp81.000\nLunas", "Total Rp25.000\nLunas",
+    "\nTotal Rp1\nLunas", "2025-12-28\nTotal Rp1\nLunas", "2026-12-29\nTotal Rp1\nLunas",
+    "2026-12-30\nTotal Rp1\nLunas", "2026-12-30\nTotal Rp1\nPembayaran Lunas",
+])
+def test_missing_purchase_or_impossible_date_opens_form(db, headers, text):
+    response = send(headers, text=text)
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "amount_not_found"
+    assert db.query(Expense).count() == 0
 
 
 def test_database_error_hides_parameters(db):

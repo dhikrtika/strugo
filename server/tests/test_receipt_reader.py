@@ -115,7 +115,7 @@ def test_long_input(chunk):
 
 def test_private_text(caplog, capsys):
     result = read_pair("No. Ref contoh-rahasia\nTotal Rp500\nLunas")
-    assert asdict(result) == {"amount": 500, "merchant": None, "spent_on": None}
+    assert asdict(result) == {"amount": 500, "merchant": None, "spent_on": None, "is_clear": True}
     assert not caplog.records
     assert capsys.readouterr() == ("", "")
 
@@ -785,8 +785,11 @@ def test_not_an_expense(status):
     ("Kedai Embun\nDebit Rp18.000\nDapatkan bonus saat top up", 18000, "Kedai Embun"),
 ])
 def test_top_up_advert_after_purchase(text, amount, merchant):
+    # Top-up wordings anywhere now open the form so real top-ups are never saved.
     receipt = read_receipt(text)
-    assert (receipt.amount, receipt.merchant) == (amount, merchant)
+    assert receipt.is_clear is False
+    assert receipt.amount is None
+    assert receipt.merchant == merchant
 
 
 @pytest.mark.parametrize("text", [
@@ -817,11 +820,19 @@ def test_deposit_or_return_is_still_not_spending(text):
 @pytest.mark.parametrize("proof", [
     "Lunas", "Transaksi disetujui", "Paid", "Payment completed", "APPROVED",
     "Dibayar 40000", "Total dibayar Rp40.000", "Amount Paid: IDR 40,000",
-    "QRIS: 40.000", "Debit 40000", "Kartu 40.000", "E-wallet Rp40.000",
+    "QRIS: 40.000", "Debit 40.000", "Kartu 40.000", "E-wallet Rp40.000",
     "OVO Rp40.000", "Bayar pakai GoPay Rp40.000", "Tunai 50000\nKembali 10000",
 ])
 def test_payment_proof(proof):
-    assert read_receipt("Total Rp40.000\n" + proof).amount == 40000
+    result = read_receipt("Total Rp40.000\n" + proof)
+    assert result.amount == 40000
+    assert result.is_clear is True
+
+
+def test_ungrouped_payment_number_opens_form():
+    # A plain number without Rp/IDR or thousands grouping is not treated as tender money.
+    result = read_receipt("Total Rp40.000\nDebit 40000")
+    assert result.is_clear is False
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -968,11 +979,165 @@ def test_paid_user_examples(text, amount, merchant, day):
     ("PECENONGAN MARTABAK", "18 Nov 2026", 38000, 18),
 ], ids=["M19", "M21"])
 def test_last_month_receipts(name, printed, amount, day):
-    result = read_receipt(f"{name}\n{printed}\nQRIS {amount}")
-    assert (result.amount, result.merchant, result.spent_on) == (amount, name, date(2026, 11, day))
+    grouped = f"{amount:,}".replace(",", ".")
+    clear = read_receipt(f"{name}\n{printed}\nQRIS {grouped}")
+    assert (clear.amount, clear.merchant, clear.spent_on, clear.is_clear) == (
+        amount, name, date(2026, 11, day), True,
+    )
+    # Ungrouped digits after a payment method open the form.
+    ungrouped = read_receipt(f"{name}\n{printed}\nQRIS {amount}")
+    assert (ungrouped.merchant, ungrouped.spent_on, ungrouped.is_clear) == (
+        name, date(2026, 11, day), False,
+    )
 
 
 def test_long_numeric_fragment():
     start = perf_counter()
     read_receipt(("2." * 5000)[:-1] + "!")
+    assert perf_counter() - start < 0.2
+
+
+def test_is_clear_on_valid_receipt_and_unknown_line():
+    clear = read_receipt(
+        "PEMBAYARAN QRIS BERHASIL\nWARUNG BU SARI\n28 Des 2026 12:14 WIB\n"
+        "Total Rp25.000\nBiaya admin Rp0\nNo. Ref 000000123456"
+    )
+    assert clear.is_clear is True
+    assert (clear.amount, clear.merchant, clear.spent_on) == (
+        25000, "WARUNG BU SARI", date(2026, 12, 28),
+    )
+
+    with_extra = read_receipt(
+        "PEMBAYARAN QRIS BERHASIL\nWARUNG BU SARI\n28 Des 2026 12:14 WIB\n"
+        "Total Rp25.000\nBaris asing misterius\nNo. Ref 000000123456"
+    )
+    assert with_extra.is_clear is False
+    assert with_extra.amount == 25000
+    assert with_extra.spent_on == date(2026, 12, 28)
+
+    with_unknown_middle = read_receipt(
+        "Pembayaran Berhasil\nMerchant: Kopi Biru\nTotal Rp18.000\nKode aneh: ???"
+    )
+    assert with_unknown_middle.is_clear is False
+    assert with_unknown_middle.amount == 18000
+    assert with_unknown_middle.merchant == "Kopi Biru"
+
+
+@pytest.mark.parametrize("text, amount, clear", [
+    ("STRUK PENJUALAN\nTotal 38.000\nKartu 1234\nAPPROVED", 38000, True),
+    ("TRANSAKSI BERHASIL\nKartu 7842\nTotal Rp78.000", 78000, True),
+    ("Toko Pita\nTOTAL 80.000\nQRIS 40.000\nBCA 40.000\nLUNAS", 80000, True),
+    ("Buku Biru\nTotal 75.000\nQRIS 30.000\nMandiri 45.000\nLunas", 75000, True),
+    ("Kedai Rapi\nTotal 60.000\nBRI 20.000\nBNI 40.000\nLunas", 60000, True),
+    ("Toko Pita\nTOTAL 80.000\nQRIS 40.000\nBCA 30.000\nLUNAS", None, False),
+    ("Toko Pita\nTOTAL 80.000\nQRIS 40.000\nLUNAS", None, False),
+])
+def test_card_numbers_and_bank_split_payments(text, amount, clear):
+    result = read_receipt(text)
+    assert result.amount == amount
+    assert result.is_clear is clear
+
+
+@pytest.mark.parametrize("text", [
+    "Konfirmasi Pembayaran\nTotal Rp23.000\nGoPay Rp23.000\nMasukkan PIN",
+    "Konfirmasi pembayaran\nTotal Rp27.000\nOVO Rp27.000\nGeser untuk bayar",
+    "KONFIRMASI\nTotal Rp40.000\nKartu 1234\nMasukkan PIN",
+    "Konfirmasi Transaksi\nDebit Rp52.000\nMasukkan PIN Anda",
+    "Lanjutkan pembayaran\nTotal Rp15.000\nQRIS Rp15.000",
+    "RETUR PENJUALAN\nTOTAL 27.500\nTUNAI 27.500\nKEMBALI 0",
+    "Dana dikembalikan\nStatus Berhasil\nTotal Rp58.000",
+    "DANA\nTransaksi Berhasil\nDana Dikembalikan dari Merchant X\n27 Des 2026\nTotal Rp30.000",
+    "Uang diterima\nTransaksi Berhasil\nTotal Rp46.000",
+    "Kamu menerima uang\nDari Dompet Teman\nStatus Berhasil\nTotal Rp39.000",
+    "Pembayaran QRIS diterima\nStatus Berhasil\nTotal Rp34.000",
+    "Transaksi Berhasil\nTotal Rp52.500\nTop Up e-Money\nNomor Kartu 0000000000001234",
+    "Transaksi Berhasil\n29 Des 2026 11:20\nTop Up BRIZZI\nTotal Rp50.000",
+    "Berhasil\nTotal Rp75.000\nIsi Saldo Dompet Digital",
+    "Pembayaran Berhasil\nKedai Putih\nTotal Rp33.000\nAyo top up sekarang",
+    "T i d a k\nBerhasil\nTotal Rp61.000",
+    "Pembayaran ga gal\nQRIS Rp24.000",
+    "QRIS Rp3.000\nREJE CTED",
+    "R E F U N D\nStatus Berhasil\nTotal Rp102.000",
+    "Re\nfund\nPayment Successful\nTotal Rp53.000",
+    "DANA DI\nKEMBALIKAN\nLUNAS\nTotal Rp10.000",
+    "Isi Sa1do\nStatus berhasil\nNominal Rp100.000",
+    "Top·Up\nBerhasil\nTotal Rp42.000",
+    "T o p U p\nBerhasil\nTotal Rp22.000",
+    "TRANSFER MA5UK\nBerhasil\nTotal Rp44.000",
+    "Uang di\nterima\nSukses\nTotal Rp52.000",
+    "MENERlMA UANG\nSUKSES\nTotal Rp76.000",
+    "INCOMlNG TRANSFER\nPaid\nTotal Rp85.000",
+    "DANA MA\u200bSUK\nBerhasil\nTotal Rp40.000",
+])
+def test_blocked_and_obfuscated_receipts_never_clear(text):
+    result = read_receipt(text)
+    assert result.is_clear is False
+
+
+@pytest.mark.parametrize("text, expected_day", [
+    ("Pembayaran Berhasil\nKantin Ubi\nSenin, 30 November 2026 23.58 WIB\nTotal Rp36.300",
+     date(2026, 11, 30)),
+    ("Pembayaran berhasil\nKopi Embun\nTanggal Pesanan: 30 Nov 2026\nTotal Rp48.000",
+     date(2026, 11, 30)),
+    ("Pembayaran QRIS berhasil\nMerchant: Roti Bulat\n29 Sep 2026 • 18.45 WIB\nTotal Rp24.000",
+     date(2026, 9, 29)),
+    ("Pembayaran Berhasil\nTanggal Transaksi: 29 Nov 2026 18.45 WIB\nTotal Rp18.500",
+     date(2026, 11, 29)),
+    ("Pembayaran Berhasil\nMinggu, 29 November 2026 18:45 WIB\nTotal Rp18.500",
+     date(2026, 11, 29)),
+])
+def test_new_date_formats_are_clear(text, expected_day):
+    result = read_receipt(text)
+    assert result.is_clear is True
+    assert result.spent_on == expected_day
+
+
+@pytest.mark.parametrize("text", [
+    "Lunas\n23•10•2026 00:00\nTotal Rp34.000",
+    "Paid\n3\u200b0-11-2026\nTotal Rp71.000",
+    "Lunas\nTotal Rp35.000\nExp|date\n2026-10-31",
+    "Paid\nTotal Rp67.000\nBer1aku s.d.\n30-11-26",
+    "Pembayaran Berhasil\nKopi Pagi\nTanggal 31/02/2026\nTotal Rp15.000",
+    "Pembayaran Berhasil\nKopi Pagi\nDicetak 2026\nTotal Rp15.000",
+    "Pembayaran Berhasil\nDicetak 2026\nTotal Rp15.000",
+    "Pembayaran Berhasil\n12/11/26\n13/12/26\nTotal Rp15.000",
+])
+def test_unparsed_or_conflicting_date_is_never_clear(text):
+    result = read_receipt(text)
+    assert result.is_clear is False
+
+
+@pytest.mark.parametrize("text", [
+    "Pembayaran Berhasil\nDiantar oleh KEMIRI\nTotal Rp44.000",
+    "Pembayaran Berhasil\nMitra Pengemudi: KENARI\nTotal Rp19.000",
+    "Transaksi Berhasil\nDari Rekening\nSIRIH\nTotal Rp21.300",
+    "Pembayaran berhasil\nNama Driver NIPAH\nTotal dibayar Rp32.000",
+])
+def test_known_person_detail_keeps_clear_without_merchant(text):
+    result = read_receipt(text)
+    assert result.is_clear is True
+    assert result.merchant is None
+
+
+@pytest.mark.parametrize("text", [
+    "Berhasil\nP e m b a y a r RAMI\nTotal Rp31.000",
+    "Pembayaran berhasil\nMerchant : Nama_Penumpang ROTAN\nTotal Rp41.000",
+    "Transaksi Berhasil\nDri\u200bver KAPAS\nTotal Rp17.000",
+    "Pembayaran berhasil\nMerchant: Penerima/AKASIA\nTotal Rp15.000",
+])
+def test_obfuscated_person_never_becomes_merchant_or_clear(text):
+    result = read_receipt(text)
+    assert result.merchant is None
+    assert result.is_clear is False
+
+
+@pytest.mark.parametrize("fragment", [
+    "2.", "1.2.3.", "1 . 2 ", "status: ", "jika tidak ", "if your ",
+    "Pembayaran ", "1\n", "Rp1\n", "Total\n", "QRIS 20.000\n",
+    "1 2.", "a " * 20, "12/", "23 Nov ",
+])
+def test_long_adversarial_inputs_stay_fast(fragment):
+    text = ((fragment * (1 + 10000 // len(fragment)))[:9999]) + "!"
+    start = perf_counter()
+    read_receipt(text)
     assert perf_counter() - start < 0.2

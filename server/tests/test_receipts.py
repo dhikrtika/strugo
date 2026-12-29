@@ -131,6 +131,18 @@ def test_total_without_payment_proof_saves_nothing(db, headers):
     assert db.query(Expense).count() == 0
 
 
+def test_unclear_receipt_returns_422_even_when_amount_is_read(db, headers):
+    response = send(
+        headers,
+        text="Pembayaran Berhasil\nWarung Bu Sari\nTotal Rp25.000\nBaris asing misterius",
+    )
+    assert response.status_code == 422
+    assert response.json() == {"error": {
+        "code": "amount_not_found", "message": "Nominal tidak terbaca. Isi sendiri, ya.",
+    }}
+    assert db.query(Expense).count() == 0
+
+
 def test_retry_returns_original_for_this_user_only(db, headers):
     first = send(headers)
     assert first.status_code == 201

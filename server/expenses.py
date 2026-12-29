@@ -62,7 +62,7 @@ def save_receipt(db: Session, user_id: int, body: ReceiptRequest):
         return expense_data(saved)
 
     receipt = read_receipt(body.text)
-    if receipt.amount is None:
+    if not receipt.is_clear or receipt.amount is None:
         return JSONResponse(
             {"error": {
                 "code": "amount_not_found",

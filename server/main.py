@@ -1,15 +1,65 @@
-from fastapi import FastAPI
+import logging
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException
 
 app = FastAPI(title="Strugo")
+logger = logging.getLogger(__name__)
+
+ERRORS = {
+    "not_found": (404, "Halaman tidak ditemukan."),
+    "method_not_allowed": (405, "Cara akses ini tidak diizinkan."),
+    "validation_error": (422, "Periksa lagi data yang kamu kirim."),
+    "server_error": (500, "Ada masalah di server. Coba lagi nanti."),
+}
+
+
+def error_response(code, *, fields=None, headers=None):
+    status, message = ERRORS[code]
+    error = {"code": code, "message": message}
+    if fields:
+        error["fields"] = fields
+    return JSONResponse({"error": error}, status_code=status, headers=headers)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    fields = {}
+    for problem in exc.errors():
+        if problem["loc"] == ("body", "id_token"):
+            fields["id_token"] = "Token Google harus berisi 1 sampai 10000 karakter."
+    return error_response("validation_error", fields=fields)
+
+
+@app.exception_handler(HTTPException)
+async def http_error(request: Request, exc: HTTPException):
+    codes = {400: "validation_error", 404: "not_found", 405: "method_not_allowed"}
+    code = codes.get(exc.status_code, "server_error")
+    return error_response(code, headers=exc.headers)
+
+
+@app.middleware("http")
+async def handle_server_error(request: Request, call_next):
+    try:
+        return await call_next(request)
+    except Exception:
+        # Stop here so Uvicorn never logs an exception containing a token.
+        logger.error("Permintaan gagal diproses.")
+        return error_response("server_error")
+
 
 class GoogleLoginRequest(BaseModel):
     id_token: str = Field(min_length=1, max_length=10000)
+
 
 @app.get("/health")
 def health():
     return {"status": "ok"}
 
+
 @app.post("/v1/auth/google")
 def login_with_google(body: GoogleLoginRequest):
-    return {"status" : "received"}
+    return {"status": "received"}

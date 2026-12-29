@@ -57,6 +57,7 @@ describe('createManualExpense (POST /v1/expenses)', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('http://10.0.2.2:8000/v1/expenses');
     expect(init?.method).toBe('POST');
+    expect(init?.redirect).toBe('error');
     expect(init?.headers).toEqual({
       Accept: 'application/json',
       'Content-Type': 'application/json',
@@ -105,6 +106,7 @@ describe('createManualExpense (POST /v1/expenses)', () => {
 
   it.each([
     ['blank id', { ...SAMPLE_MANUAL_EXPENSE, id: '   ' }],
+    ['non-UUID id', { ...SAMPLE_MANUAL_EXPENSE, id: 'expense-123' }],
     ['zero amount', { ...SAMPLE_MANUAL_EXPENSE, amount: 0 }],
     ['negative amount', { ...SAMPLE_MANUAL_EXPENSE, amount: -1000 }],
     ['float amount', { ...SAMPLE_MANUAL_EXPENSE, amount: 15000.5 }],
@@ -123,8 +125,21 @@ describe('createManualExpense (POST /v1/expenses)', () => {
       'merchant over 100 Unicode code points',
       { ...SAMPLE_MANUAL_EXPENSE, merchant: `${'A'.repeat(100)}🍜` },
     ],
+    ['receipt source on manual endpoint', { ...SAMPLE_MANUAL_EXPENSE, source: 'receipt' }],
     ['invalid source', { ...SAMPLE_MANUAL_EXPENSE, source: 'cash' }],
     ['blank created_at', { ...SAMPLE_MANUAL_EXPENSE, created_at: '  ' }],
+    [
+      'timezone-less created_at',
+      { ...SAMPLE_MANUAL_EXPENSE, created_at: '2026-12-28T06:02:10' },
+    ],
+    [
+      'impossible calendar created_at',
+      { ...SAMPLE_MANUAL_EXPENSE, created_at: '2026-02-31T06:02:10Z' },
+    ],
+    [
+      'non-ISO created_at',
+      { ...SAMPLE_MANUAL_EXPENSE, created_at: '28 Des 2026' },
+    ],
   ])(
     'rejects malformed 201 manual expense response (%s) with neutral uncertain copy',
     async (_label, badExpense) => {

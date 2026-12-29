@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, type AppStateStatus } from 'react-native';
 
 import {
   createManualExpense,
@@ -21,6 +22,11 @@ export interface ManualExpenseFormFieldErrors {
   readonly spent_on?: string;
 }
 
+export type ManualExpenseSubmissionStatus =
+  | 'idle'
+  | 'submitting'
+  | 'uncertain_retry';
+
 export interface UseManualExpenseFormOptions {
   readonly apiUrl: string | null;
   readonly authToken: string | null;
@@ -40,7 +46,10 @@ export interface ManualExpenseFormController {
   readonly yesterdayDate: string;
   readonly fieldErrors: ManualExpenseFormFieldErrors;
   readonly formError: string | null;
+  readonly submissionStatus: ManualExpenseSubmissionStatus;
   readonly isSubmitting: boolean;
+  readonly isFormLocked: boolean;
+  readonly hasUnsavedChanges: boolean;
   readonly setAmountText: (raw: string) => void;
   readonly setMerchant: (value: string) => void;
   readonly setSpentOn: (value: string) => void;
@@ -54,6 +63,24 @@ const DEFAULT_CONFIG_ERROR_MESSAGE =
   'Alamat server belum diatur. Lengkapi EXPO_PUBLIC_API_URL terlebih dahulu.';
 const DEFAULT_AUTH_REQUIRED_MESSAGE =
   'Sesi login tidak ditemukan. Silakan masuk kembali.';
+const MIDNIGHT_ROLLOVER_BUFFER_MS = 50;
+const MIN_ROLLOVER_DELAY_MS = 50;
+const MAX_ROLLOVER_DELAY_MS = 86_400_000 + MIDNIGHT_ROLLOVER_BUFFER_MS;
+
+function getMsUntilNextLocalMidnight(): number {
+  const now = new Date();
+  const nextMidnight = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1,
+    0,
+    0,
+    0,
+    MIDNIGHT_ROLLOVER_BUFFER_MS
+  );
+  const delta = nextMidnight.getTime() - now.getTime();
+  return Math.min(Math.max(delta, MIN_ROLLOVER_DELAY_MS), MAX_ROLLOVER_DELAY_MS);
+}
 
 export function useManualExpenseForm({
   apiUrl,
@@ -65,24 +92,26 @@ export function useManualExpenseForm({
   onSaved,
   onSessionExpired,
 }: UseManualExpenseFormOptions): ManualExpenseFormController {
-  const initialToday = getTodayLocalDate();
-
+  const [todayDate, setTodayDate] = useState<string>(() => getTodayLocalDate());
   const [amountText, setAmountTextState] = useState('');
   const [merchant, setMerchantState] = useState('');
-  const [spentOn, setSpentOnState] = useState(initialToday);
+  const [spentOn, setSpentOnState] = useState<string>(() => todayDate);
   const [fieldErrors, setFieldErrors] = useState<ManualExpenseFormFieldErrors>(
     {}
   );
   const [formError, setFormError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submissionStatus, setSubmissionStatus] =
+    useState<ManualExpenseSubmissionStatus>('idle');
 
+  const todayDateRef = useRef(todayDate);
   const amountTextRef = useRef(amountText);
   const merchantRef = useRef(merchant);
   const spentOnRef = useRef(spentOn);
+  const isDateEditedRef = useRef(false);
 
   const isSubmittingRef = useRef(false);
   const formGenerationRef = useRef(0);
-  const pendingRequestIdRef = useRef<string | null>(null);
+  const frozenSubmissionRef = useRef<CreateManualExpensePayload | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
 
@@ -102,24 +131,48 @@ export function useManualExpenseForm({
     }
   }, []);
 
+  const refreshTodayDate = useCallback(() => {
+    const freshToday = getTodayLocalDateRef.current();
+    if (freshToday === todayDateRef.current) {
+      return freshToday;
+    }
+
+    todayDateRef.current = freshToday;
+    if (mountedRef.current) {
+      setTodayDate(freshToday);
+      if (
+        !isDateEditedRef.current &&
+        !isSubmittingRef.current &&
+        frozenSubmissionRef.current === null
+      ) {
+        spentOnRef.current = freshToday;
+        setSpentOnState(freshToday);
+      }
+    }
+    return freshToday;
+  }, []);
+
   const resetFormState = useCallback(() => {
     formGenerationRef.current += 1;
     isSubmittingRef.current = false;
-    pendingRequestIdRef.current = null;
+    frozenSubmissionRef.current = null;
     abortInFlight();
 
     const freshToday = getTodayLocalDateRef.current();
+    todayDateRef.current = freshToday;
     amountTextRef.current = '';
     merchantRef.current = '';
     spentOnRef.current = freshToday;
+    isDateEditedRef.current = false;
 
     if (mountedRef.current) {
+      setTodayDate(freshToday);
       setAmountTextState('');
       setMerchantState('');
       setSpentOnState(freshToday);
       setFieldErrors({});
       setFormError(null);
-      setIsSubmitting(false);
+      setSubmissionStatus('idle');
     }
   }, [abortInFlight]);
 
@@ -129,10 +182,47 @@ export function useManualExpenseForm({
       mountedRef.current = false;
       formGenerationRef.current += 1;
       isSubmittingRef.current = false;
-      pendingRequestIdRef.current = null;
+      frozenSubmissionRef.current = null;
       abortInFlight();
     };
   }, [abortInFlight]);
+
+  // Keep "Hari ini" fresh when the app resumes or stays open past local midnight.
+  useEffect(() => {
+    let rolloverTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleMidnightRefresh = () => {
+      if (rolloverTimer !== null) {
+        clearTimeout(rolloverTimer);
+      }
+      rolloverTimer = setTimeout(() => {
+        if (!mountedRef.current) {
+          return;
+        }
+        refreshTodayDate();
+        scheduleMidnightRefresh();
+      }, getMsUntilNextLocalMidnight());
+    };
+
+    scheduleMidnightRefresh();
+
+    const subscription = AppState.addEventListener(
+      'change',
+      (nextAppState: AppStateStatus) => {
+        if (nextAppState === 'active') {
+          refreshTodayDate();
+          scheduleMidnightRefresh();
+        }
+      }
+    );
+
+    return () => {
+      if (rolloverTimer !== null) {
+        clearTimeout(rolloverTimer);
+      }
+      subscription.remove();
+    };
+  }, [refreshTodayDate]);
 
   // Abort in-flight requests and wipe form state whenever the authenticated
   // session changes (sign-out or account switch) to prevent cross-account leaks.
@@ -146,10 +236,10 @@ export function useManualExpenseForm({
   }, [normalizedAuthToken, resetFormState]);
 
   const setAmountText = useCallback((raw: string) => {
-    if (isSubmittingRef.current) {
+    if (isSubmittingRef.current || frozenSubmissionRef.current !== null) {
       return;
     }
-    const formatted = formatAmountInput(raw);
+    const formatted = formatAmountInput(raw, amountTextRef.current);
     amountTextRef.current = formatted;
     setAmountTextState(formatted);
     setFieldErrors((prev) =>
@@ -159,7 +249,7 @@ export function useManualExpenseForm({
   }, []);
 
   const setMerchant = useCallback((value: string) => {
-    if (isSubmittingRef.current) {
+    if (isSubmittingRef.current || frozenSubmissionRef.current !== null) {
       return;
     }
     merchantRef.current = value;
@@ -171,9 +261,10 @@ export function useManualExpenseForm({
   }, []);
 
   const setSpentOn = useCallback((value: string) => {
-    if (isSubmittingRef.current) {
+    if (isSubmittingRef.current || frozenSubmissionRef.current !== null) {
       return;
     }
+    isDateEditedRef.current = value.trim() !== todayDateRef.current;
     spentOnRef.current = value;
     setSpentOnState(value);
     setFieldErrors((prev) =>
@@ -183,53 +274,37 @@ export function useManualExpenseForm({
   }, []);
 
   const selectToday = useCallback(() => {
-    setSpentOn(getTodayLocalDateRef.current());
-  }, [setSpentOn]);
+    if (isSubmittingRef.current || frozenSubmissionRef.current !== null) {
+      return;
+    }
+    const freshToday = refreshTodayDate();
+    isDateEditedRef.current = false;
+    spentOnRef.current = freshToday;
+    setSpentOnState(freshToday);
+    setFieldErrors((prev) =>
+      prev.spent_on ? { ...prev, spent_on: undefined } : prev
+    );
+    setFormError(null);
+  }, [refreshTodayDate]);
 
   const selectYesterday = useCallback(() => {
-    const today = getTodayLocalDateRef.current();
-    setSpentOn(shiftCalendarDate(today, -1));
-  }, [setSpentOn]);
+    if (isSubmittingRef.current || frozenSubmissionRef.current !== null) {
+      return;
+    }
+    const freshToday = refreshTodayDate();
+    const freshYesterday = shiftCalendarDate(freshToday, -1);
+    isDateEditedRef.current = true;
+    spentOnRef.current = freshYesterday;
+    setSpentOnState(freshYesterday);
+    setFieldErrors((prev) =>
+      prev.spent_on ? { ...prev, spent_on: undefined } : prev
+    );
+    setFormError(null);
+  }, [refreshTodayDate]);
 
   const submit = useCallback(async () => {
     // Synchronous double-tap guard before any validation or await.
     if (isSubmittingRef.current) {
-      return;
-    }
-
-    const nextFieldErrors: {
-      amount?: string;
-      merchant?: string;
-      spent_on?: string;
-    } = {};
-
-    const parsedAmount = parseAmountInput(amountTextRef.current);
-    if (!parsedAmount.ok) {
-      nextFieldErrors.amount = parsedAmount.error;
-    }
-
-    const trimmedMerchant = merchantRef.current.trim();
-    const merchantCodePointCount = Array.from(trimmedMerchant).length;
-    if (merchantCodePointCount === 0) {
-      nextFieldErrors.merchant = 'Nama toko wajib diisi.';
-    } else if (merchantCodePointCount > MAX_MERCHANT_LENGTH) {
-      nextFieldErrors.merchant = 'Nama toko maksimal 100 karakter.';
-    }
-
-    const trimmedDate = spentOnRef.current.trim();
-    if (trimmedDate.length === 0) {
-      nextFieldErrors.spent_on = 'Tanggal wajib diisi.';
-    } else if (!isValidCalendarDate(trimmedDate)) {
-      nextFieldErrors.spent_on = 'Tanggal tidak valid. Gunakan format YYYY-MM-DD.';
-    }
-
-    if (
-      nextFieldErrors.amount ||
-      nextFieldErrors.merchant ||
-      nextFieldErrors.spent_on
-    ) {
-      setFieldErrors(nextFieldErrors);
-      setFormError(null);
       return;
     }
 
@@ -246,21 +321,62 @@ export function useManualExpenseForm({
       return;
     }
 
+    let payloadToSend: CreateManualExpensePayload;
+
+    if (frozenSubmissionRef.current !== null) {
+      // Retry MUST resend the exact frozen snapshot and exact same request_id.
+      payloadToSend = frozenSubmissionRef.current;
+    } else {
+      const nextFieldErrors: {
+        amount?: string;
+        merchant?: string;
+        spent_on?: string;
+      } = {};
+
+      const parsedAmount = parseAmountInput(amountTextRef.current);
+      if (!parsedAmount.ok) {
+        nextFieldErrors.amount = parsedAmount.error;
+      }
+
+      const trimmedMerchant = merchantRef.current.trim();
+      const merchantCodePointCount = Array.from(trimmedMerchant).length;
+      if (merchantCodePointCount === 0) {
+        nextFieldErrors.merchant = 'Nama toko wajib diisi.';
+      } else if (merchantCodePointCount > MAX_MERCHANT_LENGTH) {
+        nextFieldErrors.merchant = 'Nama toko maksimal 100 karakter.';
+      }
+
+      const trimmedDate = spentOnRef.current.trim();
+      if (trimmedDate.length === 0) {
+        nextFieldErrors.spent_on = 'Tanggal wajib diisi.';
+      } else if (!isValidCalendarDate(trimmedDate)) {
+        nextFieldErrors.spent_on =
+          'Tanggal tidak valid. Gunakan format YYYY-MM-DD.';
+      }
+
+      if (
+        nextFieldErrors.amount ||
+        nextFieldErrors.merchant ||
+        nextFieldErrors.spent_on
+      ) {
+        setFieldErrors(nextFieldErrors);
+        setFormError(null);
+        return;
+      }
+
+      payloadToSend = {
+        request_id: createRequestId(),
+        amount: parsedAmount.ok ? parsedAmount.amount : 0,
+        merchant: trimmedMerchant,
+        spent_on: trimmedDate,
+      };
+      frozenSubmissionRef.current = payloadToSend;
+    }
+
     // Lock synchronously before starting the async network request.
     isSubmittingRef.current = true;
     const generation = formGenerationRef.current;
     const submittedToken = normalizedAuthToken;
-
-    if (pendingRequestIdRef.current === null) {
-      pendingRequestIdRef.current = createRequestId();
-    }
-
-    const payload: CreateManualExpensePayload = {
-      request_id: pendingRequestIdRef.current,
-      amount: parsedAmount.ok ? parsedAmount.amount : 0,
-      merchant: trimmedMerchant,
-      spent_on: trimmedDate,
-    };
 
     abortInFlight();
     const controller = new AbortController();
@@ -268,13 +384,13 @@ export function useManualExpenseForm({
 
     setFieldErrors({});
     setFormError(null);
-    setIsSubmitting(true);
+    setSubmissionStatus('submitting');
 
     try {
       const result = await createExpense({
         apiUrl: normalizedApiUrl,
         authToken: submittedToken,
-        payload,
+        payload: payloadToSend,
         timeoutMs: requestTimeoutMs,
         signal: controller.signal,
       });
@@ -287,20 +403,26 @@ export function useManualExpenseForm({
         abortControllerRef.current = null;
       }
       isSubmittingRef.current = false;
-      setIsSubmitting(false);
 
       switch (result.kind) {
         case 'aborted':
+          setSubmissionStatus(
+            frozenSubmissionRef.current !== null ? 'uncertain_retry' : 'idle'
+          );
           return;
 
         case 'saved':
-          pendingRequestIdRef.current = null;
+          frozenSubmissionRef.current = null;
           setFieldErrors({});
           setFormError(null);
+          setSubmissionStatus('idle');
           onSaved?.(result.expense);
           return;
 
         case 'validation_error': {
+          // Server definitively rejected without saving -> unlock editing and clear
+          // frozen submission so the next submit mints a fresh request_id.
+          frozenSubmissionRef.current = null;
           const mappedFieldErrors: ManualExpenseFormFieldErrors = {
             ...(result.fieldErrors.amount
               ? { amount: result.fieldErrors.amount }
@@ -318,29 +440,39 @@ export function useManualExpenseForm({
               mappedFieldErrors.spent_on
           );
 
-          if (result.fieldErrors.request_id) {
-            pendingRequestIdRef.current = null;
-          }
-
           setFieldErrors(mappedFieldErrors);
           setFormError(
             result.fieldErrors.request_id ??
               (hasVisibleFieldError ? null : result.message)
           );
+          setSubmissionStatus('idle');
           return;
         }
 
         case 'session_expired':
-          pendingRequestIdRef.current = null;
+          frozenSubmissionRef.current = null;
           setFormError(result.message);
+          setSubmissionStatus('idle');
           onSessionExpired?.(result.message, submittedToken);
           return;
 
         case 'timeout':
         case 'network_error':
-        case 'server_error':
-          // Keep pendingRequestIdRef intact so retries send the exact same request_id.
+          // Uncertain outcome -> keep payload and request_id frozen and form locked.
           setFormError(result.message);
+          setSubmissionStatus('uncertain_retry');
+          return;
+
+        case 'server_error':
+          if (result.retryable) {
+            setFormError(result.message);
+            setSubmissionStatus('uncertain_retry');
+          } else {
+            // Definitive non-retryable 4xx/redirect -> unlock editing and clear frozen state.
+            frozenSubmissionRef.current = null;
+            setFormError(result.message);
+            setSubmissionStatus('idle');
+          }
           return;
       }
     } finally {
@@ -349,9 +481,6 @@ export function useManualExpenseForm({
       }
       if (generation === formGenerationRef.current) {
         isSubmittingRef.current = false;
-        if (mountedRef.current) {
-          setIsSubmitting(false);
-        }
       }
     }
   }, [
@@ -365,8 +494,13 @@ export function useManualExpenseForm({
     requestTimeoutMs,
   ]);
 
-  const todayDate = getTodayLocalDate();
   const yesterdayDate = shiftCalendarDate(todayDate, -1);
+  const isSubmitting = submissionStatus === 'submitting';
+  const isFormLocked = submissionStatus !== 'idle';
+  const hasUnsavedChanges =
+    amountText.trim().length > 0 ||
+    merchant.trim().length > 0 ||
+    spentOn.trim() !== todayDate;
 
   return {
     amountText,
@@ -376,7 +510,10 @@ export function useManualExpenseForm({
     yesterdayDate,
     fieldErrors,
     formError,
+    submissionStatus,
     isSubmitting,
+    isFormLocked,
+    hasUnsavedChanges,
     setAmountText,
     setMerchant,
     setSpentOn,

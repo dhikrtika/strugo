@@ -147,6 +147,7 @@ export async function loginWithGoogle({
     try {
       response = await fetchImpl(endpoint, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',
@@ -265,6 +266,7 @@ export async function logoutSession({
     try {
       response = await fetchImpl(endpoint, {
         method: 'DELETE',
+        redirect: 'error',
         headers: {
           Accept: 'application/json',
           Authorization: `Bearer ${token}`,

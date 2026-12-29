@@ -1,6 +1,13 @@
-import { type ComponentRef, useCallback, useRef, useState } from 'react';
+import {
+  type ComponentRef,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   ActivityIndicator,
+  BackHandler,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -19,6 +26,7 @@ import {
 } from '../services/expenseApi';
 import {
   colors,
+  elevation,
   layout,
   radii,
   spacing,
@@ -41,6 +49,9 @@ export interface ManualExpenseScreenProps {
 }
 
 type FocusedField = 'amount' | 'merchant' | 'spent_on' | null;
+
+const LEAVE_BLOCKED_MESSAGE =
+  'Tunggu sampai penyimpanan selesai atau pastikan statusnya dulu agar tidak terjadi data ganda.';
 
 export function ManualExpenseScreen({
   apiUrl,
@@ -66,20 +77,58 @@ export function ManualExpenseScreen({
   });
 
   const [focusedField, setFocusedField] = useState<FocusedField>(null);
+  const [isDiscardConfirmVisible, setIsDiscardConfirmVisible] = useState(false);
+  const [leaveBlockedMessage, setLeaveBlockedMessage] = useState<string | null>(
+    null
+  );
+
   const amountInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const merchantInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const dateInputRef = useRef<ComponentRef<typeof TextInput>>(null);
 
-  const handleBackPress = useCallback(() => {
+  const handleRequestClose = useCallback((): boolean => {
+    if (form.isFormLocked) {
+      setLeaveBlockedMessage(LEAVE_BLOCKED_MESSAGE);
+      return true;
+    }
+
+    if (form.hasUnsavedChanges) {
+      setIsDiscardConfirmVisible(true);
+      return true;
+    }
+
+    setLeaveBlockedMessage(null);
+    setIsDiscardConfirmVisible(false);
+    form.reset();
+    onCancel();
+    return true;
+  }, [form, onCancel]);
+
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      handleRequestClose
+    );
+    return () => {
+      subscription.remove();
+    };
+  }, [handleRequestClose]);
+
+  const handleConfirmDiscard = useCallback(() => {
+    setIsDiscardConfirmVisible(false);
     form.reset();
     onCancel();
   }, [form, onCancel]);
 
+  const handleCancelDiscard = useCallback(() => {
+    setIsDiscardConfirmVisible(false);
+  }, []);
+
   const handleAmountContainerPress = useCallback(() => {
-    if (!form.isSubmitting) {
+    if (!form.isFormLocked) {
       amountInputRef.current?.focus();
     }
-  }, [form.isSubmitting]);
+  }, [form.isFormLocked]);
 
   const trimmedSpentOn = form.spentOn.trim();
   const isTodaySelected = trimmedSpentOn === form.todayDate;
@@ -88,6 +137,10 @@ export function ManualExpenseScreen({
   const formattedDateHelper = hasValidDateHelper
     ? formatIndonesianDate(trimmedSpentOn)
     : null;
+  const isUncertainRetry = form.submissionStatus === 'uncertain_retry';
+  const showLeaveBlockedNotice =
+    form.isFormLocked && leaveBlockedMessage !== null;
+  const showDiscardConfirm = isDiscardConfirmVisible && !form.isFormLocked;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -99,14 +152,26 @@ export function ManualExpenseScreen({
           <Pressable
             accessibilityLabel="Kembali ke beranda"
             accessibilityRole="button"
-            onPress={handleBackPress}
+            accessibilityState={{ disabled: form.isFormLocked }}
+            disabled={form.isFormLocked}
+            onPress={handleRequestClose}
             style={({ pressed }) => [
               styles.backButton,
-              pressed ? styles.backButtonPressed : undefined,
+              !form.isFormLocked && pressed
+                ? styles.backButtonPressed
+                : undefined,
             ]}
             testID="manual-expense-back-button"
           >
-            <Text style={styles.backButtonText}>Kembali</Text>
+            <Text
+              style={
+                form.isFormLocked
+                  ? styles.backButtonTextDisabled
+                  : styles.backButtonText
+              }
+            >
+              Kembali
+            </Text>
           </Pressable>
           <Text style={styles.screenTitle}>Catat pengeluaran</Text>
         </View>
@@ -126,6 +191,16 @@ export function ManualExpenseScreen({
             </View>
           ) : null}
 
+          {showLeaveBlockedNotice ? (
+            <View
+              accessibilityRole="alert"
+              style={styles.warningBanner}
+              testID="manual-leave-blocked-notice"
+            >
+              <Text style={styles.warningBannerText}>{leaveBlockedMessage}</Text>
+            </View>
+          ) : null}
+
           <View style={styles.fieldGroup}>
             <Text style={styles.fieldLabel}>Nominal</Text>
             <Pressable
@@ -133,11 +208,14 @@ export function ManualExpenseScreen({
               onPress={handleAmountContainerPress}
               style={[
                 styles.amountInputContainer,
+                form.isFormLocked ? styles.inputLockedSurface : undefined,
                 form.fieldErrors.amount
                   ? styles.inputErrorBorder
-                  : focusedField === 'amount'
-                    ? styles.inputFocusedBorder
-                    : styles.inputDefaultBorder,
+                  : form.isFormLocked
+                    ? styles.inputLockedBorder
+                    : focusedField === 'amount'
+                      ? styles.inputFocusedBorder
+                      : styles.inputDefaultBorder,
               ]}
               testID="manual-amount-pressable"
             >
@@ -147,7 +225,7 @@ export function ManualExpenseScreen({
               <TextInput
                 ref={amountInputRef}
                 accessibilityLabel="Nominal"
-                editable={!form.isSubmitting}
+                editable={!form.isFormLocked}
                 keyboardType="number-pad"
                 onBlur={() =>
                   setFocusedField((prev) => (prev === 'amount' ? null : prev))
@@ -179,7 +257,7 @@ export function ManualExpenseScreen({
             <TextInput
               ref={merchantInputRef}
               accessibilityLabel="Nama toko"
-              editable={!form.isSubmitting}
+              editable={!form.isFormLocked}
               onBlur={() =>
                 setFocusedField((prev) => (prev === 'merchant' ? null : prev))
               }
@@ -191,11 +269,14 @@ export function ManualExpenseScreen({
               returnKeyType="next"
               style={[
                 styles.textInput,
+                form.isFormLocked ? styles.inputLockedSurface : undefined,
                 form.fieldErrors.merchant
                   ? styles.inputErrorBorder
-                  : focusedField === 'merchant'
-                    ? styles.inputFocusedBorder
-                    : styles.inputDefaultBorder,
+                  : form.isFormLocked
+                    ? styles.inputLockedBorder
+                    : focusedField === 'merchant'
+                      ? styles.inputFocusedBorder
+                      : styles.inputDefaultBorder,
               ]}
               testID="manual-merchant-input"
               value={form.merchant}
@@ -219,17 +300,19 @@ export function ManualExpenseScreen({
                 accessibilityRole="button"
                 accessibilityState={{
                   selected: isTodaySelected,
-                  disabled: form.isSubmitting,
+                  disabled: form.isFormLocked,
                 }}
-                disabled={form.isSubmitting}
+                disabled={form.isFormLocked}
                 onPress={form.selectToday}
                 style={({ pressed }) => [
                   styles.dateChip,
                   isTodaySelected
                     ? styles.dateChipActive
-                    : pressed
-                      ? styles.dateChipInactivePressed
-                      : styles.dateChipInactive,
+                    : form.isFormLocked
+                      ? styles.dateChipLocked
+                      : pressed
+                        ? styles.dateChipInactivePressed
+                        : styles.dateChipInactive,
                 ]}
                 testID="manual-date-chip-today"
               >
@@ -237,7 +320,9 @@ export function ManualExpenseScreen({
                   style={
                     isTodaySelected
                       ? styles.dateChipTextActive
-                      : styles.dateChipTextInactive
+                      : form.isFormLocked
+                        ? styles.dateChipTextLocked
+                        : styles.dateChipTextInactive
                   }
                 >
                   Hari ini
@@ -248,17 +333,19 @@ export function ManualExpenseScreen({
                 accessibilityRole="button"
                 accessibilityState={{
                   selected: isYesterdaySelected,
-                  disabled: form.isSubmitting,
+                  disabled: form.isFormLocked,
                 }}
-                disabled={form.isSubmitting}
+                disabled={form.isFormLocked}
                 onPress={form.selectYesterday}
                 style={({ pressed }) => [
                   styles.dateChip,
                   isYesterdaySelected
                     ? styles.dateChipActive
-                    : pressed
-                      ? styles.dateChipInactivePressed
-                      : styles.dateChipInactive,
+                    : form.isFormLocked
+                      ? styles.dateChipLocked
+                      : pressed
+                        ? styles.dateChipInactivePressed
+                        : styles.dateChipInactive,
                 ]}
                 testID="manual-date-chip-yesterday"
               >
@@ -266,7 +353,9 @@ export function ManualExpenseScreen({
                   style={
                     isYesterdaySelected
                       ? styles.dateChipTextActive
-                      : styles.dateChipTextInactive
+                      : form.isFormLocked
+                        ? styles.dateChipTextLocked
+                        : styles.dateChipTextInactive
                   }
                 >
                   Kemarin
@@ -279,7 +368,7 @@ export function ManualExpenseScreen({
               accessibilityLabel="Tanggal"
               autoCapitalize="none"
               autoCorrect={false}
-              editable={!form.isSubmitting}
+              editable={!form.isFormLocked}
               onBlur={() =>
                 setFocusedField((prev) => (prev === 'spent_on' ? null : prev))
               }
@@ -291,11 +380,14 @@ export function ManualExpenseScreen({
               style={[
                 styles.textInput,
                 styles.dateInputText,
+                form.isFormLocked ? styles.inputLockedSurface : undefined,
                 form.fieldErrors.spent_on
                   ? styles.inputErrorBorder
-                  : focusedField === 'spent_on'
-                    ? styles.inputFocusedBorder
-                    : styles.inputDefaultBorder,
+                  : form.isFormLocked
+                    ? styles.inputLockedBorder
+                    : focusedField === 'spent_on'
+                      ? styles.inputFocusedBorder
+                      : styles.inputDefaultBorder,
               ]}
               testID="manual-date-input"
               value={form.spentOn}
@@ -318,7 +410,29 @@ export function ManualExpenseScreen({
             ) : null}
           </View>
 
-          {form.formError ? (
+          {isUncertainRetry ? (
+            <View
+              accessibilityRole="alert"
+              style={styles.warningBanner}
+              testID="manual-expense-uncertain-banner"
+            >
+              <Text style={styles.warningBannerTitle}>
+                Belum pasti tersimpan
+              </Text>
+              {form.formError ? (
+                <Text
+                  style={styles.warningBannerText}
+                  testID="manual-expense-form-error"
+                >
+                  {form.formError}
+                </Text>
+              ) : null}
+              <Text style={styles.warningBannerCaption}>
+                Isian dikunci sementara agar kiriman ulang memakai data yang
+                sama dan tidak membuat data ganda.
+              </Text>
+            </View>
+          ) : form.formError ? (
             <View
               accessibilityRole="alert"
               style={styles.formErrorBanner}
@@ -328,33 +442,84 @@ export function ManualExpenseScreen({
             </View>
           ) : null}
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{
-              disabled: form.isSubmitting,
-              busy: form.isSubmitting,
-            }}
-            disabled={form.isSubmitting}
-            onPress={() => {
-              void form.submit();
-            }}
-            style={({ pressed }) => [
-              styles.submitButton,
-              form.isSubmitting || pressed
-                ? styles.submitButtonPressed
-                : undefined,
-            ]}
-            testID="manual-expense-submit-button"
-          >
-            {form.isSubmitting ? (
-              <View style={styles.submittingRow}>
-                <ActivityIndicator color={colors.textInverse} size="small" />
-                <Text style={styles.submitButtonText}>Menyimpan...</Text>
+          {showDiscardConfirm ? (
+            <View
+              accessibilityRole="alert"
+              style={styles.discardSheet}
+              testID="manual-discard-confirm-sheet"
+            >
+              <View style={styles.discardTextBlock}>
+                <Text style={styles.discardTitle}>
+                  Buang catatan belum disimpan?
+                </Text>
+                <Text style={styles.discardDescription}>
+                  Isian yang sudah kamu tulis belum tersimpan dan akan hilang.
+                </Text>
               </View>
-            ) : (
-              <Text style={styles.submitButtonText}>Simpan</Text>
-            )}
-          </Pressable>
+
+              <View style={styles.discardButtonRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleCancelDiscard}
+                  style={({ pressed }) => [
+                    styles.discardButtonBase,
+                    styles.discardButtonFlex,
+                    pressed
+                      ? styles.secondaryButtonPressed
+                      : styles.secondaryButton,
+                  ]}
+                  testID="manual-discard-cancel-button"
+                >
+                  <Text style={styles.secondaryButtonText}>Lanjut isi</Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleConfirmDiscard}
+                  style={({ pressed }) => [
+                    styles.discardButtonBase,
+                    styles.discardButtonFlex,
+                    pressed ? styles.dangerButtonPressed : styles.dangerButton,
+                  ]}
+                  testID="manual-discard-confirm-button"
+                >
+                  <Text style={styles.dangerButtonText}>Buang</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{
+                disabled: form.isSubmitting,
+                busy: form.isSubmitting,
+              }}
+              disabled={form.isSubmitting}
+              onPress={() => {
+                setLeaveBlockedMessage(null);
+                setIsDiscardConfirmVisible(false);
+                void form.submit();
+              }}
+              style={({ pressed }) => [
+                styles.submitButton,
+                form.isSubmitting || pressed
+                  ? styles.submitButtonPressed
+                  : undefined,
+              ]}
+              testID="manual-expense-submit-button"
+            >
+              {form.isSubmitting ? (
+                <View style={styles.submittingRow}>
+                  <ActivityIndicator color={colors.textInverse} size="small" />
+                  <Text style={styles.submitButtonText}>Menyimpan...</Text>
+                </View>
+              ) : (
+                <Text style={styles.submitButtonText}>
+                  {isUncertainRetry ? 'Coba simpan lagi' : 'Simpan'}
+                </Text>
+              )}
+            </Pressable>
+          )}
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -392,6 +557,10 @@ const styles = StyleSheet.create({
     ...typography.bodyStrong,
     color: colors.textSecondary,
   },
+  backButtonTextDisabled: {
+    ...typography.bodyStrong,
+    color: colors.textMuted,
+  },
   screenTitle: {
     ...typography.screenTitle,
     color: colors.textPrimary,
@@ -414,6 +583,26 @@ const styles = StyleSheet.create({
     ...typography.body,
     color: colors.infoText,
   },
+  warningBanner: {
+    borderRadius: radii.sm,
+    borderWidth: layout.hairline,
+    borderColor: colors.warningBorder,
+    backgroundColor: colors.warningSurface,
+    padding: spacing.md,
+    gap: spacing.xs,
+  },
+  warningBannerTitle: {
+    ...typography.bodyStrong,
+    color: colors.warningText,
+  },
+  warningBannerText: {
+    ...typography.body,
+    color: colors.warningText,
+  },
+  warningBannerCaption: {
+    ...typography.caption,
+    color: colors.warningText,
+  },
   fieldGroup: {
     gap: spacing.sm,
   },
@@ -424,6 +613,13 @@ const styles = StyleSheet.create({
   inputDefaultBorder: {
     borderWidth: layout.hairline,
     borderColor: colors.borderStrong,
+  },
+  inputLockedSurface: {
+    backgroundColor: colors.surfaceSubtle,
+  },
+  inputLockedBorder: {
+    borderWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
   },
   inputFocusedBorder: {
     borderWidth: layout.borderFocus,
@@ -485,6 +681,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderColor: colors.borderStrong,
   },
+  dateChipLocked: {
+    backgroundColor: colors.surfaceSubtle,
+    borderColor: colors.borderSubtle,
+  },
   dateChipInactivePressed: {
     backgroundColor: colors.surfaceSubtle,
     borderColor: colors.borderStrong,
@@ -496,6 +696,10 @@ const styles = StyleSheet.create({
   dateChipTextInactive: {
     ...typography.bodyStrong,
     color: colors.textPrimary,
+  },
+  dateChipTextLocked: {
+    ...typography.bodyStrong,
+    color: colors.textMuted,
   },
   dateHelperText: {
     ...typography.caption,
@@ -516,6 +720,72 @@ const styles = StyleSheet.create({
   formErrorText: {
     ...typography.body,
     color: colors.dangerText,
+  },
+  discardSheet: {
+    borderRadius: radii.sheet,
+    borderWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
+    backgroundColor: colors.surface,
+    padding: spacing.md,
+    gap: spacing.md,
+    ...elevation.sheet,
+  },
+  discardTextBlock: {
+    paddingHorizontal: spacing.xs,
+    paddingTop: spacing.xs,
+    gap: spacing.xs,
+  },
+  discardTitle: {
+    ...typography.sectionTitle,
+    color: colors.textPrimary,
+  },
+  discardDescription: {
+    ...typography.body,
+    color: colors.textSecondary,
+  },
+  discardButtonRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  discardButtonBase: {
+    height: layout.buttonHeight,
+    minHeight: layout.touchMin,
+    minWidth: layout.touchMin,
+    borderRadius: radii.control,
+    paddingHorizontal: spacing.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  discardButtonFlex: {
+    flex: 1,
+  },
+  secondaryButton: {
+    borderWidth: layout.hairline,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.surface,
+  },
+  secondaryButtonPressed: {
+    borderWidth: layout.hairline,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.surfaceSubtle,
+  },
+  secondaryButtonText: {
+    ...typography.bodyStrong,
+    color: colors.textPrimary,
+  },
+  dangerButton: {
+    borderWidth: layout.hairline,
+    borderColor: colors.dangerSolid,
+    backgroundColor: colors.dangerSolid,
+  },
+  dangerButtonPressed: {
+    borderWidth: layout.hairline,
+    borderColor: colors.dangerPressed,
+    backgroundColor: colors.dangerPressed,
+  },
+  dangerButtonText: {
+    ...typography.bodyStrong,
+    color: colors.textInverse,
   },
   submitButton: {
     height: layout.buttonHeight,

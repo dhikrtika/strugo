@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -147,6 +148,15 @@ export function ReceiptShareView({
   onManualInputPress,
 }: ReceiptShareViewProps) {
   const buttonsDisabled = isSubmitting || state.status === 'submitting';
+  const handledManualFallbackFlowIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (state.status !== 'manual_fallback') {
+      handledManualFallbackFlowIdRef.current = null;
+    } else if (handledManualFallbackFlowIdRef.current !== state.flowId) {
+      handledManualFallbackFlowIdRef.current = null;
+    }
+  }, [state]);
 
   switch (state.status) {
     case 'reading_ocr':
@@ -299,7 +309,13 @@ export function ReceiptShareView({
                 disabled={buttonsDisabled}
                 label="Isi manual"
                 variant="primary"
-                onPress={() => onManualInputPress(state.reason, state.message)}
+                onPress={() => {
+                  if (handledManualFallbackFlowIdRef.current === state.flowId) {
+                    return;
+                  }
+                  handledManualFallbackFlowIdRef.current = state.flowId;
+                  onManualInputPress(state.reason, state.message);
+                }}
                 testID="manual-fallback-open-button"
               />
             ) : null}

@@ -1,3 +1,5 @@
+import { isValidStrictIsoTimestamp } from '../utils/date';
+import { isUuid } from '../utils/uuid';
 import {
   createRequestAbortScope,
   DEFAULT_REQUEST_TIMEOUT_MS,
@@ -26,10 +28,11 @@ export {
 
 /**
  * Expense record wire contract returned by POST /v1/expenses (201 Created).
- * For manual expenses, merchant is always a non-null trimmed string.
+ * For manual expenses, merchant is always a non-null trimmed string and source is "manual".
  */
 export interface ManualExpenseRecord extends ExpenseRecord {
   readonly merchant: string;
+  readonly source: 'manual';
 }
 
 /**
@@ -120,20 +123,30 @@ const DEFAULT_SESSION_EXPIRED_MESSAGE =
 
 /**
  * Strictly validates a 201 Created response from POST /v1/expenses.
- * Shares ExpenseRecord validation with strukApi and additionally requires a
- * non-null merchant string.
+ * Shares ExpenseRecord validation with strukApi and additionally requires:
+ * - canonical UUID `id`
+ * - non-null `merchant`
+ * - `source === 'manual'`
+ * - strict ISO-8601 `created_at` timestamp with explicit timezone
  */
 export function parseManualExpenseRecord(
   value: unknown
 ): ManualExpenseRecord | null {
   const parsed = parseExpenseRecord(value);
-  if (!parsed || parsed.merchant === null) {
+  if (
+    !parsed ||
+    parsed.merchant === null ||
+    parsed.source !== 'manual' ||
+    !isUuid(parsed.id) ||
+    !isValidStrictIsoTimestamp(parsed.created_at)
+  ) {
     return null;
   }
 
   return {
     ...parsed,
     merchant: parsed.merchant,
+    source: 'manual',
   };
 }
 
@@ -188,6 +201,7 @@ export async function createManualExpense({
     try {
       response = await fetchImpl(endpoint, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',

@@ -7,9 +7,11 @@ import {
   waitFor,
 } from '@testing-library/react-native';
 import { type ShareIntent } from 'expo-share-intent';
+import { AppState, BackHandler, type AppStateStatus } from 'react-native';
 
 import { StrugoApp } from '../../App';
 import { useManualExpenseForm } from '../hooks/useManualExpenseForm';
+import { ReceiptShareView } from './ReceiptShareView';
 import {
   createManualExpense,
   type FetchLike,
@@ -155,6 +157,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
     });
 
     expect(screen.queryByTestId('manual-expense-fallback-banner')).toBeNull();
+    expect(screen.getByText('Nama toko')).toBeTruthy();
     expect(screen.getByTestId('manual-date-input').props.value).toBe(
       '2026-12-29'
     );
@@ -825,5 +828,586 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
     expect(onSaved).not.toHaveBeenCalled();
 
     await hook.unmount();
+  });
+
+  it('keeps invalid pasted amounts verbatim and shows an inline error instead of silently stripping them into another number', async () => {
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue(createJsonResponse(201, SAMPLE_SAVED_EXPENSE));
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-29'}
+      />
+    );
+
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Warung Bu Sari'
+    );
+
+    for (const badInput of [
+      'Rp25.000,00',
+      '25.000,50',
+      '-5000',
+      '25.00',
+      '1,000',
+      'abc',
+    ]) {
+      await fireEvent.changeText(
+        screen.getByTestId('manual-amount-input'),
+        ''
+      );
+      await fireEvent.changeText(
+        screen.getByTestId('manual-amount-input'),
+        badInput
+      );
+      expect(screen.getByTestId('manual-amount-input').props.value).toBe(
+        badInput
+      );
+      await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+      expect(screen.getByTestId('manual-amount-error')).toBeTruthy();
+    }
+
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Smooth normal typing + backspace re-formatting still works cleanly.
+    await fireEvent.changeText(screen.getByTestId('manual-amount-input'), '');
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '25000'
+    );
+    expect(screen.getByTestId('manual-amount-input').props.value).toBe(
+      '25.000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '25.00'
+    );
+    expect(screen.getByTestId('manual-amount-input').props.value).toBe('2.500');
+  });
+
+  it('freezes the submitted payload and locks editing during uncertain retries, and only unlocks with a fresh request_id after a clear 422 rejection', async () => {
+    const createIdMock = jest
+      .fn<string, []>()
+      .mockReturnValueOnce(FAKE_REQUEST_ID_1)
+      .mockReturnValueOnce(FAKE_REQUEST_ID_2);
+
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockResolvedValueOnce(
+        createJsonResponse(422, {
+          error: {
+            code: 'validation_error',
+            message: 'Ada isian yang perlu diperbaiki.',
+            fields: {
+              amount: 'Nominal tidak valid.',
+            },
+          },
+        })
+      )
+      .mockResolvedValueOnce(createJsonResponse(201, SAMPLE_SAVED_EXPENSE));
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={createIdMock}
+        getTodayLocalDate={() => '2026-12-29'}
+      />
+    );
+
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '25000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+
+    // Attempt 1 fails with uncertain network drop -> form MUST freeze and lock editing.
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-uncertain-banner')).toBeTruthy();
+    });
+
+    expect(
+      screen.getByTestId('manual-expense-uncertain-banner')
+    ).toHaveTextContent(/Belum pasti tersimpan/);
+    expect(screen.getByTestId('manual-amount-input').props.editable).toBe(
+      false
+    );
+    expect(screen.getByTestId('manual-merchant-input').props.editable).toBe(
+      false
+    );
+    expect(screen.getByTestId('manual-date-input').props.editable).toBe(false);
+
+    // Attempted edits while frozen must be ignored.
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '10000'
+    );
+    expect(screen.getByTestId('manual-amount-input').props.value).toBe(
+      '25.000'
+    );
+
+    // Attempt 2 resends the exact frozen Rp25.000 payload with FAKE_REQUEST_ID_1;
+    // server clearly rejects with 422 -> unlocks form and clears frozen request_id.
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-amount-error')).toHaveTextContent(
+        'Nominal tidak valid.'
+      );
+    });
+
+    expect(screen.queryByTestId('manual-expense-uncertain-banner')).toBeNull();
+    expect(screen.getByTestId('manual-amount-input').props.editable).toBe(true);
+    expect(screen.getByTestId('manual-merchant-input').props.editable).toBe(
+      true
+    );
+
+    const retryBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    expect(retryBody).toEqual({
+      request_id: FAKE_REQUEST_ID_1,
+      amount: 25000,
+      merchant: 'Fotokopi Kampus',
+      spent_on: '2026-12-29',
+    });
+
+    // Editing now works and next submit mints a fresh request_id (FAKE_REQUEST_ID_2).
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '15000'
+    );
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-saved-card')).toBeTruthy();
+    });
+
+    const thirdBody = JSON.parse(String(fetchMock.mock.calls[2][1]?.body));
+    expect(thirdBody.request_id).toBe(FAKE_REQUEST_ID_2);
+    expect(thirdBody.amount).toBe(15000);
+    expect(createIdMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('blocks leaving via Kembali and Android hardware Back while submitting or in uncertain_retry', async () => {
+    let hardwareBackCallback: (() => boolean | null | undefined) | null = null;
+    jest
+      .spyOn(BackHandler, 'addEventListener')
+      .mockImplementation((eventName, handler) => {
+        if (eventName === 'hardwareBackPress') {
+          hardwareBackCallback = () =>
+            (handler as () => boolean | null | undefined)();
+        }
+        return { remove: jest.fn() };
+      });
+
+    let rejectFirstRequest: ((reason?: unknown) => void) | null = null;
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((_resolve, reject) => {
+            rejectFirstRequest = reject;
+          })
+      );
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-29'}
+      />
+    );
+
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '25000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+
+    // While submitting: Kembali is disabled and hardware Back is blocked (returns true).
+    expect(
+      screen.getByTestId('manual-expense-back-button').props.accessibilityState
+        .disabled
+    ).toBe(true);
+    await fireEvent.press(screen.getByTestId('manual-expense-back-button'));
+    expect(screen.getByTestId('manual-expense-screen')).toBeTruthy();
+
+    let backHandled = false;
+    await act(async () => {
+      backHandled = Boolean(hardwareBackCallback?.());
+    });
+    expect(backHandled).toBe(true);
+    expect(screen.getByTestId('manual-expense-screen')).toBeTruthy();
+
+    // Transition to uncertain_retry -> still cannot leave via Kembali or hardware Back.
+    await act(async () => {
+      rejectFirstRequest?.(new TypeError('Network request failed'));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-uncertain-banner')).toBeTruthy();
+    });
+    expect(
+      screen.getByTestId('manual-expense-back-button').props.accessibilityState
+        .disabled
+    ).toBe(true);
+
+    await act(async () => {
+      backHandled = Boolean(hardwareBackCallback?.());
+    });
+    expect(backHandled).toBe(true);
+    expect(screen.getByTestId('manual-expense-screen')).toBeTruthy();
+    expect(screen.getByTestId('manual-leave-blocked-notice')).toBeTruthy();
+  });
+
+  it('closes immediately when clean, confirms before discarding unsaved edits on Kembali and Android Back, and preserves edits on Lanjut isi', async () => {
+    let hardwareBackCallback: (() => boolean | null | undefined) | null = null;
+    jest
+      .spyOn(BackHandler, 'addEventListener')
+      .mockImplementation((eventName, handler) => {
+        if (eventName === 'hardwareBackPress') {
+          hardwareBackCallback = () =>
+            (handler as () => boolean | null | undefined)();
+        }
+        return { remove: jest.fn() };
+      });
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        getTodayLocalDate={() => '2026-12-29'}
+      />
+    );
+
+    // Clean form closes immediately without confirmation prompt.
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    expect(screen.getByTestId('manual-expense-screen')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('manual-expense-back-button'));
+    expect(screen.getByTestId('home-screen')).toBeTruthy();
+
+    // Dirty form opens discard confirmation on Android hardware Back.
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '15000'
+    );
+
+    let backHandled = false;
+    await act(async () => {
+      backHandled = Boolean(hardwareBackCallback?.());
+    });
+    expect(backHandled).toBe(true);
+    expect(screen.getByTestId('manual-discard-confirm-sheet')).toBeTruthy();
+
+    // Choosing "Lanjut isi" keeps the form open and preserves edits.
+    await fireEvent.press(screen.getByTestId('manual-discard-cancel-button'));
+    expect(screen.queryByTestId('manual-discard-confirm-sheet')).toBeNull();
+    expect(screen.getByTestId('manual-amount-input').props.value).toBe(
+      '15.000'
+    );
+
+    // Pressing Kembali shows confirmation again; choosing "Buang" discards and returns Home.
+    await fireEvent.press(screen.getByTestId('manual-expense-back-button'));
+    expect(screen.getByTestId('manual-discard-confirm-sheet')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('manual-discard-confirm-button'));
+    expect(screen.getByTestId('home-screen')).toBeTruthy();
+  });
+
+  it('defers incoming shared receipts while ManualExpenseScreen is open and processes them once the manual form finishes, but drops them on account switch', async () => {
+    const extractTextMock = jest
+      .fn()
+      .mockResolvedValue('WARUNG BU SARI\nTotal Rp20.000');
+    const cleanupMock = jest.fn().mockResolvedValue(true);
+    const manualFetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue(createJsonResponse(201, SAMPLE_SAVED_EXPENSE));
+    const receiptFetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue(
+        createJsonResponse(201, {
+          id: '3f8a1b6e-5c27-4d93-a1f4-6e0b9c2d7a51',
+          amount: 20000,
+          merchant: 'WARUNG BU SARI',
+          spent_on: '2026-12-29',
+          source: 'receipt',
+          created_at: '2026-12-29T07:00:00Z',
+        })
+      );
+
+    const { rerender, unmount } = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={cleanupMock}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: manualFetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        extractText={extractTextMock}
+        getTodayLocalDate={() => '2026-12-29'}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: receiptFetchMock })
+        }
+      />
+    );
+
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '25000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+
+    // Incoming shared receipt arrives while manual form is open -> MUST defer!
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(FAKE_IMAGE_URI),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+
+    await rerender(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={cleanupMock}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: manualFetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        extractText={extractTextMock}
+        getTodayLocalDate={() => '2026-12-29'}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: receiptFetchMock })
+        }
+      />
+    );
+
+    // Manual form stays open with edits intact; OCR has NOT run yet!
+    expect(screen.getByTestId('manual-expense-screen')).toBeTruthy();
+    expect(screen.getByTestId('manual-amount-input').props.value).toBe(
+      '25.000'
+    );
+    expect(extractTextMock).not.toHaveBeenCalled();
+
+    // Clear active shareIntent before finishing manual form.
+    mockShareState = {
+      ...mockShareState,
+      hasShareIntent: false,
+      shareIntent: EMPTY_SHARE_INTENT,
+    };
+
+    // Save manual form -> deferred receipt MUST now process immediately.
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-saved')).toBeTruthy();
+    });
+    expect(manualFetchMock).toHaveBeenCalledTimes(1);
+    expect(extractTextMock).toHaveBeenCalledWith(FAKE_IMAGE_URI);
+    expect(receiptFetchMock).toHaveBeenCalledTimes(1);
+    await unmount();
+
+    // Account switch while a deferred share is queued MUST drop and clean up the deferred image.
+    const extractAccountB = jest.fn();
+    const cleanupAccountA = jest.fn().mockResolvedValue(true);
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: false,
+      shareIntent: EMPTY_SHARE_INTENT,
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+
+    const secondRender = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={cleanupAccountA}
+        extractText={extractAccountB}
+        getTodayLocalDate={() => '2026-12-29'}
+      />
+    );
+
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(FAKE_IMAGE_URI),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+    await secondRender.rerender(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={cleanupAccountA}
+        extractText={extractAccountB}
+        getTodayLocalDate={() => '2026-12-29'}
+      />
+    );
+
+    mockShareState = {
+      ...mockShareState,
+      hasShareIntent: false,
+      shareIntent: EMPTY_SHARE_INTENT,
+    };
+    await secondRender.rerender(
+      <StrugoApp
+        authToken={FAKE_TOKEN_B}
+        cleanupCachedImage={cleanupAccountA}
+        extractText={extractAccountB}
+        getTodayLocalDate={() => '2026-12-29'}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('home-screen')).toBeTruthy();
+    });
+    expect(cleanupAccountA).toHaveBeenCalledWith(FAKE_IMAGE_URI);
+    expect(extractAccountB).not.toHaveBeenCalled();
+  });
+
+  it('updates Hari ini dynamically when the form stays open past midnight', async () => {
+    jest.useFakeTimers({
+      doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+    });
+    jest.setSystemTime(new Date(2026, 11, 29, 23, 59, 50));
+
+    let appStateListener: ((state: AppStateStatus) => void) | null = null;
+    jest
+      .spyOn(AppState, 'addEventListener')
+      .mockImplementation((_type, listener) => {
+        appStateListener = listener;
+        return { remove: jest.fn() };
+      });
+
+    await render(<StrugoApp authToken={FAKE_TOKEN_A} />);
+
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    expect(screen.getByTestId('manual-date-input').props.value).toBe(
+      '2026-12-29'
+    );
+
+    // Advance past local midnight to 2026-12-30 00:00:05.
+    await act(async () => {
+      jest.advanceTimersByTime(15_000);
+      appStateListener?.('active');
+    });
+
+    await fireEvent.press(screen.getByTestId('manual-date-chip-today'));
+    expect(screen.getByTestId('manual-date-input').props.value).toBe(
+      '2026-12-30'
+    );
+    expect(screen.getByTestId('manual-date-helper')).toHaveTextContent(
+      '30 Des 2026'
+    );
+
+    await fireEvent.press(screen.getByTestId('manual-date-chip-yesterday'));
+    expect(screen.getByTestId('manual-date-input').props.value).toBe(
+      '2026-12-29'
+    );
+  });
+
+  it('blocks truly simultaneous synchronous double-taps on Simpan in the same tick before React re-renders', async () => {
+    let resolveRequest: ((response: Response) => void) | null = null;
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveRequest = resolve;
+          })
+      );
+
+    const onSaved = jest.fn();
+    const hook = await renderHook(() =>
+      useManualExpenseForm({
+        apiUrl: FAKE_API_URL,
+        authToken: FAKE_TOKEN_A,
+        createExpense: (options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock }),
+        createRequestId: () => FAKE_REQUEST_ID_1,
+        getTodayLocalDate: () => '2026-12-29',
+        onSaved,
+      })
+    );
+
+    await act(async () => {
+      hook.result.current.setAmountText('15000');
+      hook.result.current.setMerchant('Fotokopi Kampus');
+    });
+
+    let firstSubmit: Promise<void> | undefined;
+    let secondSubmit: Promise<void> | undefined;
+    await act(async () => {
+      firstSubmit = hook.result.current.submit();
+      secondSubmit = hook.result.current.submit();
+      await Promise.resolve();
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveRequest?.(createJsonResponse(201, SAMPLE_SAVED_EXPENSE));
+      await Promise.all([firstSubmit, secondSubmit]);
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved).toHaveBeenCalledWith(SAMPLE_SAVED_EXPENSE);
+    await hook.unmount();
+  });
+
+  it('prevents rapid double-taps on ReceiptShareView Isi manual from calling onManualInputPress twice', async () => {
+    const onManualInputPress = jest.fn();
+
+    await render(
+      <ReceiptShareView
+        onCancelDuplicate={jest.fn()}
+        onConfirmDuplicate={jest.fn()}
+        onDismiss={jest.fn()}
+        onManualInputPress={onManualInputPress}
+        onRetry={jest.fn()}
+        state={{
+          status: 'manual_fallback',
+          flowId: 7,
+          reason: 'amount_not_found',
+          message: 'Nominal tidak terbaca. Isi sendiri, ya.',
+        }}
+      />
+    );
+
+    const button = screen.getByTestId('manual-fallback-open-button');
+    await fireEvent.press(button);
+    await fireEvent.press(button);
+
+    expect(onManualInputPress).toHaveBeenCalledTimes(1);
+    expect(onManualInputPress).toHaveBeenCalledWith(
+      'amount_not_found',
+      'Nominal tidak terbaca. Isi sendiri, ya.'
+    );
   });
 });

@@ -69,6 +69,7 @@ describe('submitReceiptText (POST /v1/receipts)', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('http://10.0.2.2:8000/v1/receipts');
     expect(init?.method).toBe('POST');
+    expect(init?.redirect).toBe('error');
     expect(init?.headers).toEqual({
       Accept: 'application/json',
       'Content-Type': 'application/json',

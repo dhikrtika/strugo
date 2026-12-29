@@ -112,7 +112,7 @@ def test_maximum_token_with_extra_fields_at_body_limit(db, google_token):
     body = json.dumps({"id_token": token, "extra": 123, "sub": "ignored"}).encode()
     response = client.post(
         "/v1/auth/google",
-        content=body.ljust(32768),
+        content=body.ljust(128 * 1024),
         headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 200
@@ -518,6 +518,19 @@ def test_unreadable_google_certificates(monkeypatch, google_token, data):
 
 def logout(token):
     return client.delete("/v1/auth/session", headers={"Authorization": f"Bearer {token}"})
+
+
+@pytest.mark.parametrize("operation", ["login", "logout"])
+def test_auth_commit_failure_keeps_original_session(db, google_token, observer, operation):
+    token = login(google_token()).json()["token"]
+    with observer:
+        observer.execute("BEGIN")
+        observer.execute("SELECT count(*) FROM login_sessions").fetchone()
+        response = login(google_token()) if operation == "login" else logout(token)
+        assert response.status_code == 500
+
+    session = db.query(LoginSession).one()
+    assert session.token_hash == auth.hash_token(token)
 
 
 def assert_invalid_session(response):

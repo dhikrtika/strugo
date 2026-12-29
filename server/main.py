@@ -3,9 +3,10 @@ import logging
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 
@@ -17,6 +18,7 @@ from auth import (
     verify_google_token,
 )
 from database import get_db
+from expenses import ReceiptRequest, save_receipt
 from models import LoginSession, User
 
 app = FastAPI(title="Strugo")
@@ -72,7 +74,7 @@ async def read_limited_body(request: Request, call_next):
 
 
 # Keep the limiter inside our error handler so its plain 413 becomes JSON.
-app.add_middleware(RequestBodyLimitMiddleware, max_body_size=32 * 1024)
+app.add_middleware(RequestBodyLimitMiddleware, max_body_size=128 * 1024)
 
 
 @app.middleware("http")
@@ -119,3 +121,35 @@ def logout(
         )
     )
     db.commit()
+
+
+@app.post(
+    "/v1/receipts",
+    status_code=201,
+    openapi_extra={"requestBody": {
+        "required": True,
+        "content": {"application/json": {"schema": ReceiptRequest.model_json_schema()}},
+    }},
+)
+async def submit_receipt(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    # Parse only after login. Keep the raw body out of FastAPI validation errors.
+    try:
+        body = ReceiptRequest.model_validate_json(await request.body())
+    except ValidationError as exc:
+        messages = {
+            "request_id": "Gunakan UUID yang valid.",
+            "text": "Isi teks struk dengan 1 sampai 10000 karakter.",
+            "today": "Gunakan tanggal yang valid dalam format YYYY-MM-DD.",
+            "allow_duplicate": "Pilih true atau false.",
+        }
+        fields = {}
+        for problem in exc.errors(include_input=False):
+            if problem["loc"]:
+                field = problem["loc"][0]
+                fields[field] = messages[field]
+        return error_response("validation_error", fields=fields)
+    return await run_in_threadpool(save_receipt, db, user.id, body)

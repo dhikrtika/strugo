@@ -111,7 +111,7 @@ Urutan kerja server setelah login dan isian diperiksa:
 
 1. Jika `request_id` sudah pernah berhasil, balas dengan pengeluaran yang dulu.
 2. Ambil nominal, merchant, dan tanggal, lalu buang teksnya. Biaya admin dan nomor referensi bukan nominal.
-3. Jika nominal tidak terbaca, atau terbaca tetapi di luar batas 1 sampai 1000000000, balas 422 `amount_not_found`. Tidak ada yang disimpan.
+3. Jika struk tidak jelas atau tanggalnya dua hari atau lebih setelah `today`, server membalas 422 `amount_not_found` tanpa menyimpan apa pun. Hal yang sama berlaku jika nominal tidak terbaca atau di luar rentang 1 sampai 1000000000.
 4. Jika merchant tidak terbaca, isi `null`. Jika lebih dari 100 karakter, potong. Jika tanggal tidak terbaca, pakai `today`.
 5. Periksa kemungkinan dobel, lalu simpan. Jika `allow_duplicate` bernilai `true`, lewati pemeriksaan dobel dan langsung simpan.
 
@@ -259,7 +259,7 @@ Bentuk `error` selalu sama. `message` boleh langsung ditampilkan app. `fields` h
 | 404 | `not_found` | Data atau alamat tidak ada, data milik orang lain, atau `id` bukan UUID yang benar | Tampilkan `message`, muat ulang daftar. Khusus kirim ulang hapus, anggap sudah terhapus |
 | 405 | `method_not_allowed` | Metode HTTP salah | Tampilkan `message`, perbaiki kode app |
 | 409 | `possible_duplicate` | Struk mirip data yang sudah ada | Tanya pengguna |
-| 422 | `amount_not_found` | Nominal di teks struk tidak terbaca atau di luar batas | Buka form isian |
+| 422 | `amount_not_found` | Struk tidak jelas, tanggalnya dua hari atau lebih setelah `today`, atau nominal tidak terbaca atau di luar rentang 1 sampai 1000000000 | Buka form isian |
 | 422 | `validation_error` | Isian salah atau JSON rusak | Tampilkan pesan di kolomnya. Jika `text` yang salah, buka form isian |
 | 500 | `server_error` | Server bermasalah, termasuk saat Google tidak bisa dihubungi | Tampilkan `message` dan tombol coba lagi |
 

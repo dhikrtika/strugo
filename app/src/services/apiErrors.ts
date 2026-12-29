@@ -2,18 +2,18 @@ export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
 /**
  * Exact allowlist of documented error codes from docs/api.md.
- * Any unrecognized error code must ignore raw server `pesan` and fall back to
+ * Any unrecognized error code must ignore raw server `message` and fall back to
  * a generic Indonesian error message.
  */
 export const KNOWN_API_ERROR_CODES = new Set<string>([
-  'login_google_gagal',
-  'sesi_tidak_berlaku',
-  'tidak_ditemukan',
-  'metode_tidak_didukung',
-  'mungkin_dobel',
-  'nominal_tidak_terbaca',
-  'isian_tidak_valid',
-  'kesalahan_server',
+  'google_login_failed',
+  'invalid_session',
+  'not_found',
+  'method_not_allowed',
+  'possible_duplicate',
+  'amount_not_found',
+  'validation_error',
+  'server_error',
 ]);
 
 export type FetchLike = (
@@ -52,18 +52,18 @@ export function parseApiError(value: unknown): ParsedApiError | null {
     return null;
   }
 
-  const { kode, pesan, isian } = value.error;
-  if (!isNonEmptyString(kode) || typeof pesan !== 'string') {
+  const { code, message, fields } = value.error;
+  if (!isNonEmptyString(code) || typeof message !== 'string') {
     return null;
   }
 
-  const normalizedCode = kode.trim();
+  const normalizedCode = code.trim();
   const isKnownCode = KNOWN_API_ERROR_CODES.has(normalizedCode);
 
   let fieldErrors: Record<string, string> | undefined;
-  if (isRecord(isian)) {
+  if (isRecord(fields)) {
     fieldErrors = {};
-    for (const [key, fieldMessage] of Object.entries(isian)) {
+    for (const [key, fieldMessage] of Object.entries(fields)) {
       if (typeof fieldMessage === 'string' && fieldMessage.trim().length > 0) {
         fieldErrors[key] = fieldMessage.trim();
       }
@@ -72,7 +72,7 @@ export function parseApiError(value: unknown): ParsedApiError | null {
 
   return {
     code: normalizedCode,
-    message: pesan.trim(),
+    message: message.trim(),
     isKnownCode,
     ...(fieldErrors && Object.keys(fieldErrors).length > 0
       ? { fieldErrors }

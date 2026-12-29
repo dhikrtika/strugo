@@ -11,7 +11,7 @@ import {
 
 const FAKE_SESSION: AuthSession = {
   token: 'sample-random-session-token',
-  kedaluwarsa_pada: '2027-01-27T05:00:00Z',
+  expires_at: '2027-01-27T05:00:00Z',
 };
 
 function createMemoryStore(
@@ -82,7 +82,7 @@ describe('sessionStorage', () => {
 
   it('clears sessions with blank tokens or invalid timestamps', async () => {
     const missingTokenStore = createMemoryStore(
-      JSON.stringify({ token: '   ', kedaluwarsa_pada: '2027-01-27T05:00:00Z' })
+      JSON.stringify({ token: '   ', expires_at: '2027-01-27T05:00:00Z' })
     );
     await expect(loadSession(missingTokenStore)).resolves.toBeNull();
     expect(missingTokenStore.deleteItemAsync).toHaveBeenCalledWith(
@@ -92,7 +92,7 @@ describe('sessionStorage', () => {
     const badDateStore = createMemoryStore(
       JSON.stringify({
         token: 'sample-random-session-token',
-        kedaluwarsa_pada: 'not-a-timestamp',
+        expires_at: 'not-a-timestamp',
       })
     );
     await expect(loadSession(badDateStore)).resolves.toBeNull();
@@ -101,31 +101,31 @@ describe('sessionStorage', () => {
     );
   });
 
-  it('strictly validates ISO-8601 kedaluwarsa_pada with explicit timezone and real calendar dates', () => {
+  it('strictly validates ISO-8601 expires_at with explicit timezone and real calendar dates', () => {
     expect(
       parseAuthSession({
         token: 'sample-token',
-        kedaluwarsa_pada: '2027-01-27T05:00:00Z',
+        expires_at: '2027-01-27T05:00:00Z',
       })
     ).toEqual({
       token: 'sample-token',
-      kedaluwarsa_pada: '2027-01-27T05:00:00Z',
+      expires_at: '2027-01-27T05:00:00Z',
     });
 
     expect(
       parseAuthSession({
         token: 'sample-token',
-        kedaluwarsa_pada: '2027-01-27T12:00:00.123456+07:00',
+        expires_at: '2027-01-27T12:00:00.123456+07:00',
       })
     ).toEqual({
       token: 'sample-token',
-      kedaluwarsa_pada: '2027-01-27T12:00:00.123456+07:00',
+      expires_at: '2027-01-27T12:00:00.123456+07:00',
     });
 
     expect(
       parseAuthSession({
         token: 'sample-token',
-        kedaluwarsa_pada: '2028-02-29T00:00:00Z',
+        expires_at: '2028-02-29T00:00:00Z',
       })
     ).not.toBeNull();
 
@@ -146,7 +146,7 @@ describe('sessionStorage', () => {
       expect(
         parseAuthSession({
           token: 'sample-token',
-          kedaluwarsa_pada: invalidTimestamp,
+          expires_at: invalidTimestamp,
         })
       ).toBeNull();
     }
@@ -172,20 +172,20 @@ describe('sessionStorage', () => {
     // 12:00+07:00 equals 05:00Z.
     const wibSession: AuthSession = {
       token: 'sample-token',
-      kedaluwarsa_pada: '2027-01-27T12:00:00+07:00',
+      expires_at: '2027-01-27T12:00:00+07:00',
     };
     expect(isSessionExpired(wibSession, exactExpiry - 1)).toBe(false);
     expect(isSessionExpired(wibSession, exactExpiry)).toBe(true);
 
     expect(
       isSessionExpired(
-        { token: 'sample-token', kedaluwarsa_pada: '2027-01-27T05:00:00' },
+        { token: 'sample-token', expires_at: '2027-01-27T05:00:00' },
         beforeExpiry
       )
     ).toBe(true);
     expect(
       isSessionExpired(
-        { token: 'sample-token', kedaluwarsa_pada: '2026-02-31T00:00:00Z' },
+        { token: 'sample-token', expires_at: '2026-02-31T00:00:00Z' },
         beforeExpiry
       )
     ).toBe(true);
@@ -196,7 +196,7 @@ describe('sessionStorage', () => {
 
     await expect(
       saveSession(
-        { token: '', kedaluwarsa_pada: '2027-01-27T05:00:00Z' },
+        { token: '', expires_at: '2027-01-27T05:00:00Z' },
         store
       )
     ).rejects.toThrow(/invalid session/i);
@@ -204,7 +204,7 @@ describe('sessionStorage', () => {
 
     await expect(
       saveSession(
-        { token: 'sample-token', kedaluwarsa_pada: '2027-01-01T00:00:00' },
+        { token: 'sample-token', expires_at: '2027-01-01T00:00:00' },
         store
       )
     ).rejects.toThrow(/invalid session/i);

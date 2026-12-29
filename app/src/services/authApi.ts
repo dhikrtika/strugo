@@ -133,7 +133,7 @@ export async function loginWithGoogle({
   ) {
     return {
       kind: 'validation_error',
-      code: 'isian_tidak_valid',
+      code: 'validation_error',
       message: DEFAULT_VALIDATION_ERROR_MESSAGE,
     };
   }
@@ -208,7 +208,7 @@ export async function loginWithGoogle({
     if (response.status === 401) {
       return {
         kind: 'auth_failed',
-        code: apiError?.isKnownCode ? apiError.code : 'login_google_gagal',
+        code: apiError?.isKnownCode ? apiError.code : 'google_login_failed',
         message: trustedMessage ?? DEFAULT_LOGIN_FAILED_MESSAGE,
       };
     }
@@ -216,7 +216,7 @@ export async function loginWithGoogle({
     if (response.status === 422) {
       return {
         kind: 'validation_error',
-        code: apiError?.isKnownCode ? apiError.code : 'isian_tidak_valid',
+        code: apiError?.isKnownCode ? apiError.code : 'validation_error',
         message: trustedMessage ?? DEFAULT_VALIDATION_ERROR_MESSAGE,
       };
     }

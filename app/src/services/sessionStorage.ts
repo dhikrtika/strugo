@@ -7,11 +7,11 @@ export const SESSION_STORAGE_KEY = 'strugo.auth.session';
 
 /**
  * Persisted authentication session matching the docs/api.md POST /v1/auth/google
- * JSON wire contract (`token`, `kedaluwarsa_pada`).
+ * JSON wire contract (`token`, `expires_at`).
  */
 export interface AuthSession {
   readonly token: string;
-  readonly kedaluwarsa_pada: string;
+  readonly expires_at: string;
 }
 
 export interface SecureStoreAdapter {
@@ -29,19 +29,19 @@ export function parseAuthSession(value: unknown): AuthSession | null {
     return null;
   }
 
-  const { token, kedaluwarsa_pada } = value;
+  const { token, expires_at } = value;
   if (
     typeof token !== 'string' ||
     token.trim().length === 0 ||
-    typeof kedaluwarsa_pada !== 'string' ||
-    !isValidStrictIsoTimestamp(kedaluwarsa_pada)
+    typeof expires_at !== 'string' ||
+    !isValidStrictIsoTimestamp(expires_at)
   ) {
     return null;
   }
 
   return {
     token: token.trim(),
-    kedaluwarsa_pada: kedaluwarsa_pada.trim(),
+    expires_at: expires_at.trim(),
   };
 }
 
@@ -49,7 +49,7 @@ export function isSessionExpired(
   session: AuthSession,
   nowMs: number = Date.now()
 ): boolean {
-  const expiresAtMs = parseStrictIsoTimestampMs(session.kedaluwarsa_pada);
+  const expiresAtMs = parseStrictIsoTimestampMs(session.expires_at);
   if (expiresAtMs === null) {
     return true;
   }
@@ -146,7 +146,7 @@ export async function saveSession(
     SESSION_STORAGE_KEY,
     JSON.stringify({
       token: validated.token,
-      kedaluwarsa_pada: validated.kedaluwarsa_pada,
+      expires_at: validated.expires_at,
     })
   );
 }

@@ -53,15 +53,15 @@ const FAKE_GOOGLE_ID_TOKEN_A = 'sample-google-id-token-account-a';
 const FAKE_GOOGLE_ID_TOKEN_B = 'sample-google-id-token-account-b';
 const FAKE_SESSION_A: AuthSession = {
   token: 'sample-session-token-account-a',
-  kedaluwarsa_pada: '2027-01-27T05:00:00Z',
+  expires_at: '2027-01-27T05:00:00Z',
 };
 const FAKE_SESSION_B: AuthSession = {
   token: 'sample-session-token-account-b',
-  kedaluwarsa_pada: '2027-01-27T05:00:00Z',
+  expires_at: '2027-01-27T05:00:00Z',
 };
 const EXPIRED_SESSION: AuthSession = {
   token: 'sample-expired-session-token',
-  kedaluwarsa_pada: '2025-01-01T00:00:00Z',
+  expires_at: '2025-01-01T00:00:00Z',
 };
 const FIXED_NOW_MS = Date.parse('2026-12-28T05:00:00Z');
 
@@ -254,7 +254,7 @@ describe('Login & Auth Session Flow', () => {
     expect(saveStoredSession).not.toHaveBeenCalled();
   });
 
-  it('shows server error message on LoginScreen when POST /v1/auth/google returns 401 login_google_gagal', async () => {
+  it('shows server error message on LoginScreen when POST /v1/auth/google returns 401 google_login_failed', async () => {
     const loadStoredSession = jest.fn().mockResolvedValue(null);
     const saveStoredSession = jest.fn().mockResolvedValue(undefined);
     const signInGoogleAccount = jest.fn().mockResolvedValue({
@@ -266,8 +266,8 @@ describe('Login & Auth Session Flow', () => {
       .mockResolvedValue(
         createJsonResponse(401, {
           error: {
-            kode: 'login_google_gagal',
-            pesan: 'Token Google tidak valid atau kedaluwarsa.',
+            code: 'google_login_failed',
+            message: 'Login Google gagal. Coba lagi.',
           },
         })
       );
@@ -293,7 +293,7 @@ describe('Login & Auth Session Flow', () => {
     });
 
     expect(screen.getByTestId('login-error-banner')).toHaveTextContent(
-      'Token Google tidak valid atau kedaluwarsa.'
+      'Login Google gagal. Coba lagi.'
     );
     expect(saveStoredSession).not.toHaveBeenCalled();
     expect(screen.queryByTestId('home-screen')).toBeNull();
@@ -558,8 +558,8 @@ describe('Login & Auth Session Flow', () => {
       .mockResolvedValue(
         createJsonResponse(401, {
           error: {
-            kode: 'sesi_tidak_berlaku',
-            pesan: 'Sesi sudah tidak berlaku.',
+            code: 'invalid_session',
+            message: 'Sesi tidak valid atau sudah berakhir. Silakan login lagi.',
           },
         })
       );
@@ -587,7 +587,7 @@ describe('Login & Auth Session Flow', () => {
     expect(clearStoredSession401).toHaveBeenCalledTimes(1);
   });
 
-  it('clears local token and shows calm session expired banner on 401 sesi_tidak_berlaku', async () => {
+  it('clears local token and shows calm session expired banner on 401 invalid_session', async () => {
     const loadStoredSession = jest.fn().mockResolvedValue(FAKE_SESSION_A);
     const clearStoredSession = jest.fn().mockResolvedValue(true);
     const extractTextMock = jest
@@ -598,8 +598,8 @@ describe('Login & Auth Session Flow', () => {
       .mockResolvedValue(
         createJsonResponse(401, {
           error: {
-            kode: 'sesi_tidak_berlaku',
-            pesan: 'Sesi sudah kedaluwarsa.',
+            code: 'invalid_session',
+            message: 'Sesi tidak valid atau sudah berakhir. Silakan login lagi.',
           },
         })
       );
@@ -845,18 +845,21 @@ describe('Login & Auth Session Flow', () => {
 
     expect(saveSuperseded).toHaveBeenCalledWith(FAKE_SESSION_A);
 
+    // signOut queues clearSuperseded behind the in-flight saveSuperseded.
+    let pendingSignOut: Promise<void> | undefined;
     await act(async () => {
-      await supersededHook.result.current.signOut();
+      pendingSignOut = supersededHook.result.current.signOut();
+      await Promise.resolve();
     });
-    expect(clearSuperseded).toHaveBeenCalledTimes(1);
+    expect(clearSuperseded).not.toHaveBeenCalled();
 
-    // Late save resolution must wipe the orphaned session and must not enter signed_in.
+    // Once the superseded save settles, the queued clear wipes the orphaned session.
     await act(async () => {
       resolveSupersededSave?.();
-      await pendingSupersededLogin;
+      await Promise.all([pendingSupersededLogin, pendingSignOut]);
     });
 
-    expect(clearSuperseded).toHaveBeenCalledTimes(2);
+    expect(clearSuperseded).toHaveBeenCalled();
     expect(supersededHook.result.current.status).toBe('signed_out');
     expect(supersededHook.result.current.session).toBeNull();
     expect(supersededHook.result.current.isSigningIn).toBe(false);
@@ -1007,7 +1010,7 @@ describe('Login & Auth Session Flow', () => {
     expect(screen.getByTestId('home-screen')).toBeTruthy();
     expect(clearStoredSession).not.toHaveBeenCalled();
 
-    // Advance clock past kedaluwarsa_pada and return to foreground.
+    // Advance clock past expires_at and return to foreground.
     currentNowMs = Date.parse('2027-01-27T05:00:01Z');
     await act(async () => {
       appStateListener?.('background');
@@ -1114,5 +1117,305 @@ describe('Login & Auth Session Flow', () => {
     expect(screen.getByTestId('api-url-status')).toBeTruthy();
     expect(screen.queryByTestId('receipt-error')).toBeNull();
     expect(screen.queryByTestId('receipt-auth-required')).toBeNull();
+  });
+
+  it('serializes clearSession and saveSession so a slow clear never deletes a newly saved session', async () => {
+    let persistedSession: AuthSession | null = FAKE_SESSION_A;
+    const operationOrder: string[] = [];
+    let resolveSlowClear: (() => void) | null = null;
+
+    const slowClearSession = jest.fn(async () => {
+      operationOrder.push('clear:start');
+      await new Promise<void>((resolve) => {
+        resolveSlowClear = resolve;
+      });
+      persistedSession = null;
+      operationOrder.push('clear:end');
+      return true;
+    });
+
+    const saveStoredSession = jest.fn(async (nextSession: AuthSession) => {
+      operationOrder.push('save:start');
+      persistedSession = nextSession;
+      operationOrder.push('save:end');
+    });
+
+    const hook = await renderHook(() =>
+      useAuthSession({
+        apiUrl: FAKE_API_URL,
+        googleWebClientId: FAKE_CLIENT_ID,
+        initialSession: FAKE_SESSION_A,
+        saveStoredSession,
+        clearStoredSession: slowClearSession,
+        signInGoogleAccount: jest.fn().mockResolvedValue({
+          kind: 'success',
+          idToken: FAKE_GOOGLE_ID_TOKEN_B,
+        }),
+        loginApi: jest.fn().mockResolvedValue({
+          kind: 'success',
+          session: FAKE_SESSION_B,
+        }),
+        getNowMs: () => FIXED_NOW_MS,
+      })
+    );
+
+    // Trigger an async clearSession via handleSessionExpired, then sign in immediately.
+    let pendingLogin: Promise<void> | undefined;
+    await act(async () => {
+      hook.result.current.handleSessionExpired(FAKE_SESSION_A.token);
+      pendingLogin = hook.result.current.signInWithGoogle();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // saveStoredSession MUST wait until the earlier clearStoredSession settles.
+    expect(slowClearSession).toHaveBeenCalledTimes(1);
+    expect(saveStoredSession).not.toHaveBeenCalled();
+    expect(operationOrder).toEqual(['clear:start']);
+
+    await act(async () => {
+      resolveSlowClear?.();
+      await pendingLogin;
+    });
+
+    expect(operationOrder).toEqual([
+      'clear:start',
+      'clear:end',
+      'save:start',
+      'save:end',
+    ]);
+    expect(persistedSession).toEqual(FAKE_SESSION_B);
+    expect(hook.result.current.status).toBe('signed_in');
+    expect(hook.result.current.session).toEqual(FAKE_SESSION_B);
+    await hook.unmount();
+  });
+
+  it('waits for pending GoogleSignin.signOut() to settle before invoking signInWithGoogleAccount()', async () => {
+    let resolveGoogleSignOut: (() => void) | null = null;
+    const signOutGoogleAccount = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveGoogleSignOut = resolve;
+        })
+    );
+    const signInGoogleAccount = jest.fn().mockResolvedValue({
+      kind: 'success' as const,
+      idToken: FAKE_GOOGLE_ID_TOKEN_B,
+    });
+    const loginFetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue(createJsonResponse(200, FAKE_SESSION_B));
+
+    const firstRender = await render(
+      <StrugoApp
+        clearStoredSession={jest.fn().mockResolvedValue(true)}
+        getNowMs={() => FIXED_NOW_MS}
+        loadStoredSession={jest.fn().mockResolvedValue(FAKE_SESSION_A)}
+        loginApi={(opts) =>
+          loginWithGoogle({ ...opts, fetchImpl: loginFetchMock })
+        }
+        logoutApi={jest.fn().mockResolvedValue({ kind: 'logged_out' })}
+        saveStoredSession={jest.fn().mockResolvedValue(undefined)}
+        signInGoogleAccount={signInGoogleAccount}
+        signOutGoogleAccount={signOutGoogleAccount}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('home-screen')).toBeTruthy();
+    });
+
+    // Sign out: local storage clears immediately, while native Google sign-out stays pending.
+    await fireEvent.press(screen.getByTestId('logout-button'));
+    await fireEvent.press(screen.getByTestId('logout-confirm-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('login-screen')).toBeTruthy();
+    });
+    expect(signOutGoogleAccount).toHaveBeenCalledTimes(1);
+
+    // Start the next login while native Google sign-out is still running.
+    await fireEvent.press(screen.getByTestId('google-sign-in-button'));
+    expect(screen.getByTestId('google-sign-in-button')).toHaveTextContent(
+      'Memproses masuk...'
+    );
+    expect(signInGoogleAccount).not.toHaveBeenCalled();
+
+    // Settling Google sign-out allows Google sign-in to proceed cleanly.
+    await act(async () => {
+      resolveGoogleSignOut?.();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('home-screen')).toBeTruthy();
+    });
+    expect(signInGoogleAccount).toHaveBeenCalledTimes(1);
+    await firstRender.unmount();
+
+    // Also verify a rejecting Google sign-out never blocks the next sign-in.
+    let rejectGoogleSignOut: ((error: Error) => void) | null = null;
+    const failingGoogleSignOut = jest.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectGoogleSignOut = reject;
+        })
+    );
+    const secondSignInGoogle = jest.fn().mockResolvedValue({
+      kind: 'success' as const,
+      idToken: FAKE_GOOGLE_ID_TOKEN_B,
+    });
+
+    await render(
+      <StrugoApp
+        clearStoredSession={jest.fn().mockResolvedValue(true)}
+        getNowMs={() => FIXED_NOW_MS}
+        loadStoredSession={jest.fn().mockResolvedValue(FAKE_SESSION_A)}
+        loginApi={(opts) =>
+          loginWithGoogle({ ...opts, fetchImpl: loginFetchMock })
+        }
+        logoutApi={jest.fn().mockResolvedValue({ kind: 'logged_out' })}
+        saveStoredSession={jest.fn().mockResolvedValue(undefined)}
+        signInGoogleAccount={secondSignInGoogle}
+        signOutGoogleAccount={failingGoogleSignOut}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('home-screen')).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByTestId('logout-button'));
+    await fireEvent.press(screen.getByTestId('logout-confirm-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('login-screen')).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByTestId('google-sign-in-button'));
+    expect(secondSignInGoogle).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rejectGoogleSignOut?.(new Error('Google SDK signOut error'));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('home-screen')).toBeTruthy();
+    });
+    expect(secondSignInGoogle).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the signed-out re-share message on LoginScreen even while DELETE /v1/auth/session is still pending', async () => {
+    const preTransitionUri =
+      'file:///data/user/0/com.strugo.app/cache/pre-transition-receipt.jpg';
+    const postTransitionUri =
+      'file:///data/user/0/com.strugo.app/cache/post-transition-receipt.jpg';
+    let resolveClearStorage: ((deleted: boolean) => void) | null = null;
+    let resolveServerLogout: ((res: Response) => void) | null = null;
+
+    const slowClearSession = jest.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveClearStorage = resolve;
+        })
+    );
+    const pendingLogoutFetch = jest.fn<
+      ReturnType<FetchLike>,
+      Parameters<FetchLike>
+    >(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveServerLogout = resolve;
+        })
+    );
+    const cleanupCachedImage = jest.fn().mockResolvedValue(true);
+    const extractTextMock = jest.fn();
+
+    const renderProps = {
+      cleanupCachedImage,
+      clearStoredSession: slowClearSession,
+      extractText: extractTextMock,
+      getNowMs: () => FIXED_NOW_MS,
+      loadStoredSession: jest.fn().mockResolvedValue(FAKE_SESSION_A),
+      logoutApi: (opts: Parameters<typeof logoutSession>[0]) =>
+        logoutSession({ ...opts, fetchImpl: pendingLogoutFetch }),
+      signOutGoogleAccount: jest.fn().mockResolvedValue(undefined),
+    };
+
+    const { rerender } = await render(<StrugoApp {...renderProps} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('home-screen')).toBeTruthy();
+    });
+
+    // Trigger sign-out; local storage wipe is still pending (isSigningOut === true).
+    await fireEvent.press(screen.getByTestId('logout-button'));
+    await fireEvent.press(screen.getByTestId('logout-confirm-button'));
+    expect(screen.getByTestId('logout-button')).toHaveTextContent('Keluar...');
+
+    // Phase 1: Share arriving during pre-transition local wipe is ignored silently.
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(preTransitionUri),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+    await rerender(<StrugoApp {...renderProps} />);
+
+    expect(cleanupCachedImage).toHaveBeenCalledWith(preTransitionUri);
+    expect(extractTextMock).not.toHaveBeenCalled();
+
+    // Clear the first share intent and complete the local wipe while server logout stays pending.
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: false,
+      shareIntent: EMPTY_SHARE_INTENT,
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+    await rerender(<StrugoApp {...renderProps} />);
+
+    await act(async () => {
+      resolveClearStorage?.(true);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('login-screen')).toBeTruthy();
+    });
+    expect(pendingLogoutFetch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('receipt-auth-required')).toBeNull();
+
+    // Phase 2: Share arriving on LoginScreen while DELETE /v1/auth/session is still pending
+    // MUST display the normal signed-out re-share notice instead of suppressing it.
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(postTransitionUri),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+    await rerender(<StrugoApp {...renderProps} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-auth-required')).toBeTruthy();
+    });
+    expect(screen.getByTestId('auth-required-message')).toHaveTextContent(
+      'Masuk dulu untuk menyimpan struk. Setelah masuk, bagikan ulang struk ini ke Strugo.'
+    );
+    expect(cleanupCachedImage).toHaveBeenCalledWith(postTransitionUri);
+    expect(extractTextMock).not.toHaveBeenCalled();
+
+    // Resolving the background server logout afterwards keeps the notice visible.
+    await act(async () => {
+      resolveServerLogout?.({
+        status: 204,
+        ok: true,
+        text: jest.fn(),
+        json: jest.fn(),
+      } as unknown as Response);
+    });
+
+    expect(screen.getByTestId('receipt-auth-required')).toBeTruthy();
   });
 });

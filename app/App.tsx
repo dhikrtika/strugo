@@ -109,7 +109,7 @@ export function StrugoApp({
 
     return {
       token: trimmed,
-      kedaluwarsa_pada: INJECTED_SESSION_EXPIRY,
+      expires_at: INJECTED_SESSION_EXPIRY,
     };
   }, [authToken]);
 

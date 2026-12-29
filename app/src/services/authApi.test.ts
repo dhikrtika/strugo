@@ -65,7 +65,7 @@ describe('authApi', () => {
         .mockResolvedValue(
           createJsonResponse(200, {
             token: FAKE_SESSION_TOKEN,
-            kedaluwarsa_pada: FAKE_EXPIRY,
+            expires_at: FAKE_EXPIRY,
             unknown_extra_field: 'ignored',
           })
         );
@@ -81,7 +81,7 @@ describe('authApi', () => {
         kind: 'success',
         session: {
           token: FAKE_SESSION_TOKEN,
-          kedaluwarsa_pada: FAKE_EXPIRY,
+          expires_at: FAKE_EXPIRY,
         },
       });
 
@@ -101,7 +101,7 @@ describe('authApi', () => {
       expect(errorSpy).not.toHaveBeenCalled();
     });
 
-    it('rejects 200 responses with invalid or timezone-less kedaluwarsa_pada', async () => {
+    it('rejects 200 responses with invalid or timezone-less expires_at', async () => {
       const invalidExpiries = [
         '2026-02-31T00:00:00Z',
         '2026-13-01T00:00:00Z',
@@ -114,7 +114,7 @@ describe('authApi', () => {
           .mockResolvedValue(
             createJsonResponse(200, {
               token: FAKE_SESSION_TOKEN,
-              kedaluwarsa_pada: expiry,
+              expires_at: expiry,
             })
           );
 
@@ -129,14 +129,14 @@ describe('authApi', () => {
       }
     });
 
-    it('rejects 200 responses whose kedaluwarsa_pada is already expired or equal to now', async () => {
+    it('rejects 200 responses whose expires_at is already expired or equal to now', async () => {
       for (const expiry of ['2026-12-28T05:00:00Z', '2026-12-27T05:00:00Z']) {
         const fetchMock = jest
           .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
           .mockResolvedValue(
             createJsonResponse(200, {
               token: FAKE_SESSION_TOKEN,
-              kedaluwarsa_pada: expiry,
+              expires_at: expiry,
             })
           );
 
@@ -151,14 +151,14 @@ describe('authApi', () => {
       }
     });
 
-    it('maps 401 login_google_gagal and displays the server message', async () => {
+    it('maps 401 google_login_failed and displays the server message', async () => {
       const fetchMock = jest
         .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
         .mockResolvedValue(
           createJsonResponse(401, {
             error: {
-              kode: 'login_google_gagal',
-              pesan: 'Token Google tidak valid atau kedaluwarsa.',
+              code: 'google_login_failed',
+              message: 'Login Google gagal. Coba lagi.',
             },
           })
         );
@@ -171,19 +171,22 @@ describe('authApi', () => {
 
       expect(result).toEqual({
         kind: 'auth_failed',
-        code: 'login_google_gagal',
-        message: 'Token Google tidak valid atau kedaluwarsa.',
+        code: 'google_login_failed',
+        message: 'Login Google gagal. Coba lagi.',
       });
     });
 
-    it('maps 422 isian_tidak_valid', async () => {
+    it('maps 422 validation_error', async () => {
       const fetchMock = jest
         .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
         .mockResolvedValue(
           createJsonResponse(422, {
             error: {
-              kode: 'isian_tidak_valid',
-              pesan: 'Token Google wajib diisi.',
+              code: 'validation_error',
+              message: 'Periksa lagi data yang kamu kirim.',
+              fields: {
+                id_token: 'Token Google harus berisi 1 sampai 10000 karakter.',
+              },
             },
           })
         );
@@ -196,8 +199,8 @@ describe('authApi', () => {
 
       expect(result).toEqual({
         kind: 'validation_error',
-        code: 'isian_tidak_valid',
-        message: 'Token Google wajib diisi.',
+        code: 'validation_error',
+        message: 'Periksa lagi data yang kamu kirim.',
       });
     });
 
@@ -211,17 +214,20 @@ describe('authApi', () => {
       });
 
       expect(result.kind).toBe('validation_error');
+      if (result.kind === 'validation_error') {
+        expect(result.code).toBe('validation_error');
+      }
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it('maps 500 kesalahan_server', async () => {
+    it('maps 500 server_error', async () => {
       const fetchMock = jest
         .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
         .mockResolvedValue(
           createJsonResponse(500, {
             error: {
-              kode: 'kesalahan_server',
-              pesan: 'Layanan Google sedang tidak dapat dihubungi.',
+              code: 'server_error',
+              message: 'Ada masalah di server. Coba lagi nanti.',
             },
           })
         );
@@ -235,12 +241,12 @@ describe('authApi', () => {
       expect(result).toEqual({
         kind: 'server_error',
         status: 500,
-        code: 'kesalahan_server',
-        message: 'Layanan Google sedang tidak dapat dihubungi.',
+        code: 'server_error',
+        message: 'Ada masalah di server. Coba lagi nanti.',
       });
     });
 
-    it('ignores raw server pesan when error kode is unrecognized', async () => {
+    it('ignores raw server message when error code is unrecognized', async () => {
       const rawMessage = 'Internal traceback leak: psycopg2 error';
       const cases = [
         { status: 401, expectedKind: 'auth_failed' },
@@ -254,8 +260,8 @@ describe('authApi', () => {
           .mockResolvedValue(
             createJsonResponse(status, {
               error: {
-                kode: 'undocumented_internal_error',
-                pesan: rawMessage,
+                code: 'undocumented_internal_error',
+                message: rawMessage,
               },
             })
           );
@@ -396,14 +402,14 @@ describe('authApi', () => {
       });
     });
 
-    it('maps 401 when the session is already invalid on the server', async () => {
+    it('maps 401 invalid_session when the session is already invalid on the server', async () => {
       const fetchMock = jest
         .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
         .mockResolvedValue(
           createJsonResponse(401, {
             error: {
-              kode: 'sesi_tidak_berlaku',
-              pesan: 'Sesi sudah berakhir.',
+              code: 'invalid_session',
+              message: 'Sesi tidak valid atau sudah berakhir. Silakan login lagi.',
             },
           })
         );
@@ -416,20 +422,20 @@ describe('authApi', () => {
 
       expect(result).toEqual({
         kind: 'session_invalid',
-        code: 'sesi_tidak_berlaku',
-        message: 'Sesi sudah berakhir.',
+        code: 'invalid_session',
+        message: 'Sesi tidak valid atau sudah berakhir. Silakan login lagi.',
       });
     });
 
-    it('ignores raw server pesan on logout when error kode is unrecognized', async () => {
+    it('ignores raw server message on logout when error code is unrecognized', async () => {
       const rawMessage = 'Raw upstream proxy details';
       const fetchMock = jest
         .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
         .mockResolvedValue(
           createJsonResponse(500, {
             error: {
-              kode: 'unknown_logout_code',
-              pesan: rawMessage,
+              code: 'unknown_logout_code',
+              message: rawMessage,
             },
           })
         );

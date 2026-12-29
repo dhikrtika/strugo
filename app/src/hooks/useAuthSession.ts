@@ -117,6 +117,8 @@ export function useAuthSession({
   const clearingSessionRef = useRef(false);
   const actionRevisionRef = useRef(0);
   const loginAbortControllerRef = useRef<AbortController | null>(null);
+  const storageQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const googleSignOutPromiseRef = useRef<Promise<void> | null>(null);
   const hasHydratedRef = useRef(initialSession !== undefined);
   const prevInitialSessionRef = useRef<AuthSession | null | undefined>(
     initialSession
@@ -131,13 +133,33 @@ export function useAuthSession({
     }
   }, []);
 
+  const enqueueStorageOp = useCallback(
+    <T,>(op: () => Promise<T>): Promise<T> => {
+      const run = storageQueueRef.current.then(op, op);
+      storageQueueRef.current = run.then(
+        () => undefined,
+        () => undefined
+      );
+      return run;
+    },
+    []
+  );
+
+  const enqueueSaveStoredSession = useCallback(
+    (nextSession: AuthSession): Promise<void> =>
+      enqueueStorageOp(() => saveStoredSession(nextSession)),
+    [enqueueStorageOp, saveStoredSession]
+  );
+
   const safeClearStoredSession = useCallback(async () => {
-    try {
-      await clearStoredSession();
-    } catch {
-      // Never block local sign-out or session cleanup if storage throws.
-    }
-  }, [clearStoredSession]);
+    await enqueueStorageOp(async () => {
+      try {
+        await clearStoredSession();
+      } catch {
+        // Never block local sign-out or session cleanup if storage throws.
+      }
+    });
+  }, [clearStoredSession, enqueueStorageOp]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -157,7 +179,7 @@ export function useAuthSession({
     const prev = prevInitialSessionRef.current;
     if (
       prev?.token === initialSession?.token &&
-      prev?.kedaluwarsa_pada === initialSession?.kedaluwarsa_pada
+      prev?.expires_at === initialSession?.expires_at
     ) {
       return;
     }
@@ -322,6 +344,19 @@ export function useAuthSession({
     setBanner(null);
 
     try {
+      const pendingGoogleSignOut = googleSignOutPromiseRef.current;
+      if (pendingGoogleSignOut) {
+        try {
+          await pendingGoogleSignOut;
+        } catch {
+          // Never block sign-in if a previous Google SDK sign-out rejected.
+        }
+      }
+
+      if (!mountedRef.current || actionRevisionRef.current !== actionRevision) {
+        return;
+      }
+
       const googleResult = await signInGoogleAccount({
         webClientId: googleWebClientId,
       });
@@ -370,7 +405,7 @@ export function useAuthSession({
       }
 
       try {
-        await saveStoredSession(apiResult.session);
+        await enqueueSaveStoredSession(apiResult.session);
       } catch {
         if (
           mountedRef.current &&
@@ -389,7 +424,9 @@ export function useAuthSession({
         if (!mountedRef.current || sessionRef.current === null) {
           void safeClearStoredSession();
         } else {
-          void saveStoredSession(sessionRef.current).catch(() => undefined);
+          void enqueueSaveStoredSession(sessionRef.current).catch(
+            () => undefined
+          );
         }
         return;
       }
@@ -412,12 +449,12 @@ export function useAuthSession({
   }, [
     abortInFlightLogin,
     apiUrl,
+    enqueueSaveStoredSession,
     getNowMs,
     googleWebClientId,
     loginApi,
     requestTimeoutMs,
     safeClearStoredSession,
-    saveStoredSession,
     signInGoogleAccount,
   ]);
 
@@ -452,9 +489,11 @@ export function useAuthSession({
       }
 
       clearingSessionRef.current = false;
+      signingOutRef.current = false;
       sessionRef.current = null;
       setSession(null);
       setBanner(null);
+      setIsSigningOut(false);
       setStatus('signed_out');
 
       // Notify the server and native Google SDK in parallel after local logout is complete.
@@ -470,15 +509,22 @@ export function useAuthSession({
         );
       }
 
-      remoteTasks.push(
-        Promise.resolve()
-          .then(() =>
-            signOutGoogleAccount({
-              webClientId: googleWebClientId,
-            })
-          )
-          .catch(() => undefined)
-      );
+      const previousGoogleSignOut = googleSignOutPromiseRef.current;
+      const googleSignOutTask = Promise.resolve(previousGoogleSignOut)
+        .catch(() => undefined)
+        .then(() =>
+          signOutGoogleAccount({
+            webClientId: googleWebClientId,
+          })
+        )
+        .catch(() => undefined)
+        .finally(() => {
+          if (googleSignOutPromiseRef.current === googleSignOutTask) {
+            googleSignOutPromiseRef.current = null;
+          }
+        });
+      googleSignOutPromiseRef.current = googleSignOutTask;
+      remoteTasks.push(googleSignOutTask);
 
       await Promise.all(remoteTasks);
     } finally {

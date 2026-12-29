@@ -5,8 +5,8 @@ from main import app
 client = TestClient(app)
 
 
-def test_health_membalas_ok():
-    balasan = client.get("/health")
+def test_health_returns_ok():
+    response = client.get("/health")
 
-    assert balasan.status_code == 200
-    assert balasan.json() == {"status": "ok"}
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}

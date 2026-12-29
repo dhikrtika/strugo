@@ -22,8 +22,8 @@ import { createRequestId as defaultCreateRequestId } from '../utils/uuid';
 export type ManualFallbackReason =
   | 'ocr_empty'
   | 'ocr_failed'
-  | 'nominal_tidak_terbaca'
-  | 'isian_tidak_valid';
+  | 'amount_not_found'
+  | 'validation_error';
 
 export type ReceiptFlowErrorKind =
   | 'network'
@@ -91,7 +91,7 @@ export interface ReceiptShareFlowController {
   readonly state: ReceiptFlowState;
   readonly processSharedImage: (imageUri: string) => Promise<void>;
   readonly confirmDuplicate: (expectedFlowId?: number) => Promise<void>;
-  readonly cancelDuplicate: () => void;
+  readonly cancelDuplicate: (expectedFlowId?: number) => void;
   readonly retry: (expectedFlowId?: number) => Promise<void>;
   readonly reportUnsupportedShare: (message?: string) => void;
   readonly reset: () => void;
@@ -242,7 +242,7 @@ export function useReceiptShareFlow({
         commitState({
           status: 'submitting',
           flowId,
-          requestId: payload.id_permintaan,
+          requestId: payload.request_id,
         });
       }
 
@@ -284,7 +284,7 @@ export function useReceiptShareFlow({
               flowId,
               message: result.message,
               existingExpense: result.expense,
-              requestId: payload.id_permintaan,
+              requestId: payload.request_id,
             });
             return;
 
@@ -327,7 +327,7 @@ export function useReceiptShareFlow({
               kind: 'timeout',
               message: result.message,
               canRetry: true,
-              requestId: payload.id_permintaan,
+              requestId: payload.request_id,
             });
             return;
 
@@ -338,7 +338,7 @@ export function useReceiptShareFlow({
               kind: 'network',
               message: result.message,
               canRetry: true,
-              requestId: payload.id_permintaan,
+              requestId: payload.request_id,
             });
             return;
 
@@ -352,9 +352,7 @@ export function useReceiptShareFlow({
               kind: 'server',
               message: result.message,
               canRetry: result.retryable,
-              ...(result.retryable
-                ? { requestId: payload.id_permintaan }
-                : {}),
+              ...(result.retryable ? { requestId: payload.request_id } : {}),
             });
             return;
         }
@@ -493,10 +491,10 @@ export function useReceiptShareFlow({
       }
 
       const payload: SubmitReceiptPayload = {
-        id_permintaan: createRequestId(),
-        teks: extractedText,
-        tanggal_hari_ini: getTodayLocalDate(),
-        simpan_walau_mirip: false,
+        request_id: createRequestId(),
+        text: extractedText,
+        today: getTodayLocalDate(),
+        allow_duplicate: false,
       };
 
       await sendPayload(payload, flowId);
@@ -533,7 +531,7 @@ export function useReceiptShareFlow({
       isSubmittingRef.current = true;
       const confirmedPayload: SubmitReceiptPayload = {
         ...pending,
-        simpan_walau_mirip: true,
+        allow_duplicate: true,
       };
 
       await sendPayload(confirmedPayload, activeFlowId);
@@ -578,9 +576,20 @@ export function useReceiptShareFlow({
     discardPendingSubmission,
   ]);
 
-  const cancelDuplicate = useCallback(() => {
-    reset();
-  }, [reset]);
+  const cancelDuplicate = useCallback(
+    (expectedFlowId?: number) => {
+      const activeFlowId = flowIdRef.current;
+      if (
+        currentStateRef.current.status !== 'duplicate' ||
+        (expectedFlowId !== undefined && expectedFlowId !== activeFlowId)
+      ) {
+        return;
+      }
+
+      reset();
+    },
+    [reset]
+  );
 
   const reportUnsupportedShare = useCallback(
     (message?: string) => {

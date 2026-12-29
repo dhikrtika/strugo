@@ -58,20 +58,20 @@ const FAKE_REQUEST_ID_2 = 'b1c2d3e4-5f6a-4b7c-8d9e-0f1a2b3c4d5e';
 
 const SAVED_EXPENSE: ExpenseRecord = {
   id: '3f8a1b6e-5c27-4d93-a1f4-6e0b9c2d7a51',
-  nominal: 25000,
+  amount: 25000,
   merchant: 'WARUNG BU SARI',
-  tanggal: '2026-12-28',
-  sumber: 'struk',
-  dibuat_pada: '2026-12-28T05:15:30Z',
+  spent_on: '2026-12-28',
+  source: 'receipt',
+  created_at: '2026-12-28T05:15:30Z',
 };
 
 const SAVED_EXPENSE_2: ExpenseRecord = {
   id: '8a9b0c1d-2e3f-4a5b-9c8d-7e6f5a4b3c2d',
-  nominal: 18000,
+  amount: 18000,
   merchant: 'KOPI KAMPUS',
-  tanggal: '2026-12-28',
-  sumber: 'struk',
-  dibuat_pada: '2026-12-28T08:00:00Z',
+  spent_on: '2026-12-28',
+  source: 'receipt',
+  created_at: '2026-12-28T08:00:00Z',
 };
 
 function createImageShareIntent(uri: string = FAKE_IMAGE_URI): ShareIntent {
@@ -162,21 +162,21 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
     const serializedBody = String(init?.body ?? '');
-    expect(url).toBe('http://10.0.2.2:8000/v1/struk');
+    expect(url).toBe('http://10.0.2.2:8000/v1/receipts');
     expect(serializedBody).not.toContain(FAKE_IMAGE_URI);
     expect(serializedBody).not.toContain('file://');
     expect(JSON.parse(serializedBody)).toEqual({
-      id_permintaan: FAKE_REQUEST_ID_1,
-      teks: FAKE_RECEIPT_TEXT,
-      tanggal_hari_ini: '2026-12-28',
-      simpan_walau_mirip: false,
+      request_id: FAKE_REQUEST_ID_1,
+      text: FAKE_RECEIPT_TEXT,
+      today: '2026-12-28',
+      allow_duplicate: false,
     });
 
     expect(screen.getByText('Pengeluaran tersimpan')).toBeTruthy();
     expect(screen.getByTestId('saved-merchant')).toHaveTextContent(
       'WARUNG BU SARI'
     );
-    expect(screen.getByTestId('saved-nominal')).toHaveTextContent('Rp25.000');
+    expect(screen.getByTestId('saved-amount')).toHaveTextContent('Rp25.000');
     expect(screen.getByTestId('saved-date')).toHaveTextContent('28 Des 2026');
 
     expect(logSpy).not.toHaveBeenCalled();
@@ -282,17 +282,17 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     expect(onOpenManualInput).toHaveBeenCalledWith('ocr_empty');
   });
 
-  it('handles 409 duplicate cancel without resending and confirm with simpan_walau_mirip true', async () => {
+  it('handles 409 duplicate cancel without resending and confirm with allow_duplicate true', async () => {
     const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
     const fetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
       .mockResolvedValueOnce(
         createJsonResponse(409, {
           error: {
-            kode: 'mungkin_dobel',
-            pesan: 'Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?',
+            code: 'possible_duplicate',
+            message: 'Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?',
           },
-          pengeluaran: SAVED_EXPENSE,
+          expense: SAVED_EXPENSE,
         })
       );
 
@@ -318,7 +318,7 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     expect(screen.getByTestId('duplicate-merchant')).toHaveTextContent(
       'WARUNG BU SARI'
     );
-    expect(screen.getByTestId('duplicate-nominal')).toHaveTextContent(
+    expect(screen.getByTestId('duplicate-amount')).toHaveTextContent(
       'Rp25.000'
     );
     expect(screen.getByTestId('duplicate-date')).toHaveTextContent(
@@ -339,7 +339,7 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await cancelRender.unmount();
 
-    // Now test confirming duplicate -> sends same payload with simpan_walau_mirip: true.
+    // Now test confirming duplicate -> sends same payload with allow_duplicate: true.
     mockShareState = {
       isReady: true,
       hasShareIntent: true,
@@ -352,10 +352,10 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
       .mockResolvedValueOnce(
         createJsonResponse(409, {
           error: {
-            kode: 'mungkin_dobel',
-            pesan: 'Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?',
+            code: 'possible_duplicate',
+            message: 'Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?',
           },
-          pengeluaran: SAVED_EXPENSE,
+          expense: SAVED_EXPENSE,
         })
       )
       .mockResolvedValueOnce(createJsonResponse(201, SAVED_EXPENSE));
@@ -388,21 +388,21 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     const secondBody = JSON.parse(
       String(confirmFetchMock.mock.calls[1][1]?.body)
     );
-    expect(firstBody.simpan_walau_mirip).toBe(false);
-    expect(secondBody).toEqual({ ...firstBody, simpan_walau_mirip: true });
-    expect(secondBody.id_permintaan).toBe(FAKE_REQUEST_ID_1);
+    expect(firstBody.allow_duplicate).toBe(false);
+    expect(secondBody).toEqual({ ...firstBody, allow_duplicate: true });
+    expect(secondBody.request_id).toBe(FAKE_REQUEST_ID_1);
   });
 
-  it('opens manual fallback on 422 nominal_tidak_terbaca and blocks retry on 422 non-teks validation errors', async () => {
+  it('opens manual fallback on 422 amount_not_found and shows definitive non-saved heading without retry on 422 non-text validation errors', async () => {
     const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
     const onOpenManualInput = jest.fn();
-    const nominalFetchMock = jest
+    const amountFetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
       .mockResolvedValue(
         createJsonResponse(422, {
           error: {
-            kode: 'nominal_tidak_terbaca',
-            pesan: 'Nominal tidak terbaca. Isi sendiri, ya.',
+            code: 'amount_not_found',
+            message: 'Nominal tidak terbaca. Isi sendiri, ya.',
           },
         })
       );
@@ -413,7 +413,7 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
         extractText={extractTextMock}
         cleanupCachedImage={jest.fn().mockResolvedValue(true)}
         submitReceipt={(options) =>
-          submitReceiptText({ ...options, fetchImpl: nominalFetchMock })
+          submitReceiptText({ ...options, fetchImpl: amountFetchMock })
         }
         createRequestId={() => FAKE_REQUEST_ID_1}
         getTodayLocalDate={() => '2026-12-28'}
@@ -424,19 +424,19 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     await waitFor(() => {
       expect(screen.getByTestId('receipt-manual-fallback')).toBeTruthy();
     });
-    expect(onOpenManualInput).toHaveBeenCalledWith('nominal_tidak_terbaca');
+    expect(onOpenManualInput).toHaveBeenCalledWith('amount_not_found');
     await firstRender.unmount();
 
-    // Non-teks 422 must NOT offer retry.
+    // Non-text 422 must NOT offer retry and shows the definitive non-saved heading.
     const validationFetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
       .mockResolvedValue(
         createJsonResponse(422, {
           error: {
-            kode: 'isian_tidak_valid',
-            pesan: 'Ada isian yang perlu diperbaiki.',
-            isian: {
-              tanggal_hari_ini: 'Tanggal tidak valid.',
+            code: 'validation_error',
+            message: 'Ada isian yang perlu diperbaiki.',
+            fields: {
+              today: 'Tanggal tidak valid.',
             },
           },
         })
@@ -458,13 +458,16 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     await waitFor(() => {
       expect(screen.getByTestId('receipt-error')).toBeTruthy();
     });
+    expect(screen.getByTestId('receipt-error-title')).toHaveTextContent(
+      'Struk tidak dapat disimpan'
+    );
     expect(screen.getByTestId('receipt-error-message')).toHaveTextContent(
       'Tanggal tidak valid.'
     );
     expect(screen.queryByTestId('receipt-retry-button')).toBeNull();
   });
 
-  it('shows non-definitive timeout copy and retries with the exact same id_permintaan', async () => {
+  it('shows neutral "Belum pasti tersimpan" heading on timeout and retries with the exact same request_id', async () => {
     const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
     const fetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
@@ -496,7 +499,7 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
       expect(screen.getByTestId('receipt-error')).toBeTruthy();
     });
 
-    expect(screen.getByText('Waktu tunggu server habis')).toBeTruthy();
+    expect(screen.getByText('Belum pasti tersimpan')).toBeTruthy();
     expect(screen.getByTestId('receipt-error-message')).toHaveTextContent(
       /mungkin sudah tersimpan atau belum/
     );
@@ -510,7 +513,100 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const firstBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
     const retryBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
-    expect(retryBody.id_permintaan).toBe(FAKE_REQUEST_ID_1);
+    expect(retryBody.request_id).toBe(FAKE_REQUEST_ID_1);
+    expect(retryBody).toEqual(firstBody);
+  });
+
+  it('shows neutral "Belum pasti tersimpan" heading on network drop and retries with the exact same request_id', async () => {
+    const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockResolvedValueOnce(createJsonResponse(201, SAVED_EXPENSE));
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={extractTextMock}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-28'}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-error')).toBeTruthy();
+    });
+
+    expect(screen.getByText('Belum pasti tersimpan')).toBeTruthy();
+    expect(screen.getByTestId('receipt-error-message')).toHaveTextContent(
+      /mungkin sudah tersimpan atau belum/
+    );
+
+    await fireEvent.press(screen.getByTestId('receipt-retry-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-saved')).toBeTruthy();
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const firstBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    const retryBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    expect(retryBody.request_id).toBe(FAKE_REQUEST_ID_1);
+    expect(retryBody).toEqual(firstBody);
+  });
+
+  it('shows neutral "Belum pasti tersimpan" heading on unreadable 201 response and retries with the exact same request_id', async () => {
+    const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
+    const unreadable201Response = {
+      status: 201,
+      ok: true,
+      text: jest.fn().mockResolvedValue('{truncated json'),
+      json: jest
+        .fn()
+        .mockRejectedValue(new SyntaxError('Unexpected end of JSON input')),
+    } as unknown as Response;
+
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValueOnce(unreadable201Response)
+      .mockResolvedValueOnce(createJsonResponse(201, SAVED_EXPENSE));
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={extractTextMock}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-28'}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-error')).toBeTruthy();
+    });
+
+    expect(screen.getByText('Belum pasti tersimpan')).toBeTruthy();
+    expect(screen.getByTestId('receipt-error-message')).toHaveTextContent(
+      /mungkin sudah tersimpan/
+    );
+
+    await fireEvent.press(screen.getByTestId('receipt-retry-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-saved')).toBeTruthy();
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const firstBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    const retryBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    expect(retryBody.request_id).toBe(FAKE_REQUEST_ID_1);
     expect(retryBody).toEqual(firstBody);
   });
 
@@ -615,8 +711,8 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
 
     const firstBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
     const secondBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
-    expect(firstBody.id_permintaan).toBe(FAKE_REQUEST_ID_1);
-    expect(secondBody.id_permintaan).toBe(FAKE_REQUEST_ID_2);
+    expect(firstBody.request_id).toBe(FAKE_REQUEST_ID_1);
+    expect(secondBody.request_id).toBe(FAKE_REQUEST_ID_2);
   });
 
   it('clears a failed receipt flow when switching accounts or signing out so it can never be retried under another account token', async () => {
@@ -683,10 +779,10 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
       .mockResolvedValueOnce(
         createJsonResponse(409, {
           error: {
-            kode: 'mungkin_dobel',
-            pesan: 'Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?',
+            code: 'possible_duplicate',
+            message: 'Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?',
           },
-          pengeluaran: SAVED_EXPENSE,
+          expense: SAVED_EXPENSE,
         })
       )
       .mockImplementationOnce(
@@ -793,6 +889,99 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     await retryHook.unmount();
   });
 
+  it('ignores stale cancelDuplicate calls from an earlier receipt flow or non-duplicate state', async () => {
+    const extractTextMock = jest
+      .fn<Promise<string>, [string]>()
+      .mockResolvedValueOnce(FAKE_RECEIPT_TEXT)
+      .mockResolvedValueOnce(FAKE_RECEIPT_TEXT_2)
+      .mockResolvedValueOnce(FAKE_RECEIPT_TEXT_2);
+
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValueOnce(
+        createJsonResponse(409, {
+          error: {
+            code: 'possible_duplicate',
+            message: 'Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?',
+          },
+          expense: SAVED_EXPENSE,
+        })
+      )
+      .mockResolvedValueOnce(
+        createJsonResponse(409, {
+          error: {
+            code: 'possible_duplicate',
+            message: 'Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?',
+          },
+          expense: SAVED_EXPENSE_2,
+        })
+      )
+      .mockResolvedValueOnce(createJsonResponse(201, SAVED_EXPENSE_2));
+
+    const hook = await renderHook(() =>
+      useReceiptShareFlow({
+        apiUrl: 'http://10.0.2.2:8000',
+        authToken: FAKE_TOKEN_A,
+        extractText: extractTextMock,
+        cleanupCachedImage: jest.fn().mockResolvedValue(true),
+        submitReceipt: (options) =>
+          submitReceiptText({ ...options, fetchImpl: fetchMock }),
+        createRequestId: () => FAKE_REQUEST_ID_1,
+        getTodayLocalDate: () => '2026-12-28',
+      })
+    );
+
+    // Receipt 1 reaches duplicate state.
+    await act(async () => {
+      await hook.result.current.processSharedImage(FAKE_IMAGE_URI);
+    });
+    expect(hook.result.current.state.status).toBe('duplicate');
+    const firstFlowId =
+      hook.result.current.state.status === 'duplicate'
+        ? hook.result.current.state.flowId
+        : -1;
+
+    // Receipt 2 starts and reaches its own duplicate state with a newer flowId.
+    await act(async () => {
+      await hook.result.current.processSharedImage(FAKE_IMAGE_URI_2);
+    });
+    expect(hook.result.current.state.status).toBe('duplicate');
+    const secondFlowId =
+      hook.result.current.state.status === 'duplicate'
+        ? hook.result.current.state.flowId
+        : -1;
+    expect(secondFlowId).toBeGreaterThan(firstFlowId);
+
+    // Stale cancel from Receipt 1 must NOT dismiss Receipt 2.
+    await act(async () => {
+      hook.result.current.cancelDuplicate(firstFlowId);
+    });
+    expect(hook.result.current.state.status).toBe('duplicate');
+    if (hook.result.current.state.status === 'duplicate') {
+      expect(hook.result.current.state.flowId).toBe(secondFlowId);
+      expect(hook.result.current.state.existingExpense.merchant).toBe(
+        'KOPI KAMPUS'
+      );
+    }
+
+    // Receipt 3 saves cleanly; calling cancelDuplicate in saved state must be ignored.
+    await act(async () => {
+      await hook.result.current.processSharedImage(FAKE_IMAGE_URI_2);
+    });
+    expect(hook.result.current.state.status).toBe('saved');
+    const savedFlowId =
+      hook.result.current.state.status === 'saved'
+        ? hook.result.current.state.flowId
+        : -1;
+
+    await act(async () => {
+      hook.result.current.cancelDuplicate(savedFlowId);
+      hook.result.current.cancelDuplicate();
+    });
+    expect(hook.result.current.state.status).toBe('saved');
+    await hook.unmount();
+  });
+
   it('ignores stale out-of-order responses from an earlier receipt after a newer receipt starts', async () => {
     let resolveFirstFetch: ((res: Response) => void) | null = null;
     const extractTextMock = jest
@@ -860,15 +1049,15 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     expect(screen.getByTestId('saved-merchant')).toHaveTextContent(
       'KOPI KAMPUS'
     );
-    expect(screen.getByTestId('saved-nominal')).toHaveTextContent('Rp18.000');
+    expect(screen.getByTestId('saved-amount')).toHaveTextContent('Rp18.000');
 
     // Late error response for Receipt 1 arrives after Receipt 2 succeeded.
     await act(async () => {
       resolveFirstFetch?.(
         createJsonResponse(500, {
           error: {
-            kode: 'kesalahan_server',
-            pesan: 'Server error from stale Receipt 1',
+            code: 'server_error',
+            message: 'Server error from stale Receipt 1',
           },
         })
       );
@@ -881,7 +1070,7 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     );
   });
 
-  it('invokes onSessionExpired on 401 sesi_tidak_berlaku and cleans up non-image shared files', async () => {
+  it('invokes onSessionExpired on 401 invalid_session and cleans up non-image shared files', async () => {
     const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
     const onSessionExpired = jest.fn();
     const fetchMock = jest
@@ -889,8 +1078,8 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
       .mockResolvedValue(
         createJsonResponse(401, {
           error: {
-            kode: 'sesi_tidak_berlaku',
-            pesan: 'Sesi berakhir. Silakan masuk lagi.',
+            code: 'invalid_session',
+            message: 'Sesi berakhir. Silakan masuk lagi.',
           },
         })
       );
@@ -954,6 +1143,9 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     await waitFor(() => {
       expect(screen.getByTestId('receipt-error')).toBeTruthy();
     });
+    expect(screen.getByTestId('receipt-error-title')).toHaveTextContent(
+      'Struk tidak dapat disimpan'
+    );
     expect(screen.getByTestId('receipt-error-message')).toHaveTextContent(
       /Hanya gambar struk/i
     );

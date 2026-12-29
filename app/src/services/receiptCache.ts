@@ -5,7 +5,7 @@ export interface ReceiptCacheStorage {
 
 export type CachedReceiptCleanup = (imageUri: string) => Promise<boolean>;
 
-const ENCODED_TRAVERSAL_PATTERN = /%(?:2e|2f|5c)/i;
+const ENCODED_TRAVERSAL_PATTERN = /%(?:00|2e|2f|5c)/i;
 const FORBIDDEN_EXTERNAL_PATH_PATTERNS = [
   /^\/storage\/emulated\//i,
   /^\/sdcard\//i,
@@ -14,41 +14,48 @@ const FORBIDDEN_EXTERNAL_PATH_PATTERNS = [
   /\/pictures\//i,
 ];
 
+function decodePathSegmentSafely(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+/**
+ * Normalizes a local file:// URI or raw absolute filesystem path.
+ * Supports unencoded filename characters (#, ?, %, spaces) emitted by expo-share-intent
+ * while strictly blocking path traversal, encoded separators/dots, backslashes, and non-file URIs.
+ */
 function normalizeLocalFileUriPath(rawUri: string): string | null {
   const trimmed = rawUri.trim();
-  if (!trimmed.startsWith('file://')) {
+  if (trimmed.length === 0) {
     return null;
   }
 
-  // Reject null bytes, backslashes, query/fragment, or percent-encoded separators/dots.
+  // Reject null bytes, backslashes, and percent-encoded dots, separators, or null bytes.
   if (
     trimmed.includes('\0') ||
     trimmed.includes('\\') ||
-    trimmed.includes('?') ||
-    trimmed.includes('#') ||
     ENCODED_TRAVERSAL_PATTERN.test(trimmed)
   ) {
     return null;
   }
 
-  const pathPart = trimmed.slice('file://'.length);
-  // Local file URIs must begin with a root slash (e.g. file:///data/...).
-  if (!pathPart.startsWith('/')) {
+  let pathPart: string;
+  if (trimmed.startsWith('file://')) {
+    pathPart = trimmed.slice('file://'.length);
+    // Local file URIs must begin with a root slash (e.g. file:///data/...).
+    if (!pathPart.startsWith('/')) {
+      return null;
+    }
+  } else if (trimmed.startsWith('/')) {
+    pathPart = trimmed;
+  } else {
     return null;
   }
 
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(pathPart);
-  } catch {
-    return null;
-  }
-
-  if (decoded.includes('\0') || decoded.includes('\\')) {
-    return null;
-  }
-
-  const rawSegments = decoded.split('/');
+  const rawSegments = pathPart.split('/');
   const normalizedSegments: string[] = [];
   for (const segment of rawSegments) {
     if (segment === '') {
@@ -57,7 +64,19 @@ function normalizeLocalFileUriPath(rawUri: string): string | null {
     if (segment === '.' || segment === '..') {
       return null;
     }
-    normalizedSegments.push(segment);
+
+    const decodedSegment = decodePathSegmentSafely(segment);
+    if (
+      decodedSegment.includes('\0') ||
+      decodedSegment.includes('\\') ||
+      decodedSegment.includes('/') ||
+      decodedSegment === '.' ||
+      decodedSegment === '..'
+    ) {
+      return null;
+    }
+
+    normalizedSegments.push(decodedSegment);
   }
 
   if (normalizedSegments.length === 0) {
@@ -65,6 +84,22 @@ function normalizeLocalFileUriPath(rawUri: string): string | null {
   }
 
   return `/${normalizedSegments.join('/')}`;
+}
+
+/**
+ * Converts a raw local path or unencoded file:// URI into a percent-encoded file:// URI
+ * so expo-file-system does not treat literal #, ?, or % filename characters as URL syntax.
+ */
+export function encodeRawLocalPathToFileUri(rawPathOrUri: string): string {
+  const trimmed = rawPathOrUri.trim();
+  const rawPath = trimmed.startsWith('file://')
+    ? trimmed.slice('file://'.length)
+    : trimmed;
+  const encodedPath = rawPath
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  return `file://${encodedPath}`;
 }
 
 /**
@@ -122,9 +157,17 @@ function createExpoFileSystemStorage(): ReceiptCacheStorage {
         if (!fsModule.File) {
           return;
         }
-        const file = new fsModule.File(fileUri);
+        const encodedUri = encodeRawLocalPathToFileUri(fileUri);
+        const file = new fsModule.File(encodedUri);
         if (file.exists) {
           file.delete();
+          return;
+        }
+        if (fileUri.startsWith('file://') && fileUri !== encodedUri) {
+          const fallbackFile = new fsModule.File(fileUri);
+          if (fallbackFile.exists) {
+            fallbackFile.delete();
+          }
         }
       } catch {
         // Silently ignore filesystem errors and never log receipt file paths.

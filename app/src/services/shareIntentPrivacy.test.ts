@@ -21,10 +21,11 @@ const { sanitizeShareIntentKotlinSource, TARGET_RELATIVE_PATH } = require(
 };
 
 describe('share-intent native privacy patch', () => {
-  it('strips receipt filename and URI logging from Kotlin source', () => {
+  it('strips receipt filename, URI, and printStackTrace logging from Kotlin source', () => {
     const sampleSource = [
       'val fileName = cursor.getString(columnIndex)',
       'Log.i("FileDirectory", "File name: $fileName")',
+      'e.printStackTrace()',
       'notifyError("cannot retreive absoluteFilePath for $uri: ${e.message}")',
     ].join('\n');
 
@@ -32,8 +33,11 @@ describe('share-intent native privacy patch', () => {
 
     expect(sanitized).not.toContain('Log.i("FileDirectory"');
     expect(sanitized).not.toContain('File name: $fileName');
+    expect(sanitized).not.toContain('printStackTrace');
     expect(sanitized).not.toContain('$uri');
-    expect(sanitized).toContain('notifyError("cannot retrieve shared file path")');
+    expect(sanitized).toContain(
+      'notifyError("cannot retrieve shared file path")'
+    );
   });
 
   it('throws loudly if an unexpected Log call referencing fileName remains', () => {
@@ -44,7 +48,15 @@ describe('share-intent native privacy patch', () => {
     );
   });
 
-  it('guarantees the installed ExpoShareIntentModule.kt does not log receipt filenames', () => {
+  it('throws loudly if an unexpected printStackTrace call remains', () => {
+    const unexpectedSource = 'e.printStackTrace(System.err)';
+
+    expect(() => sanitizeShareIntentKotlinSource(unexpectedSource)).toThrow(
+      /still calls printStackTrace/
+    );
+  });
+
+  it('guarantees the installed ExpoShareIntentModule.kt does not log receipt filenames or stack traces', () => {
     const modulePath = path.join(process.cwd(), TARGET_RELATIVE_PATH);
     expect(fs.existsSync(modulePath)).toBe(true);
 
@@ -53,5 +65,6 @@ describe('share-intent native privacy patch', () => {
       /Log\.[a-zA-Z]+\([^)\n]*fileName[^)\n]*\)/
     );
     expect(installedSource).not.toContain('File name: $fileName');
+    expect(installedSource).not.toMatch(/\bprintStackTrace\s*\(/);
   });
 });

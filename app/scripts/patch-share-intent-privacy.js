@@ -18,10 +18,13 @@ const FILENAME_LOG_PATTERN =
   /Log\.[a-zA-Z]+\(\s*"FileDirectory"\s*,\s*"File name: \$fileName"\s*\)/g;
 const URI_ERROR_PATTERN =
   /notifyError\(\s*"cannot retreive absoluteFilePath for \$uri: \$\{e\.message\}"\s*\)/g;
+const PRINT_STACK_TRACE_PATTERN =
+  /\b[a-zA-Z_][a-zA-Z0-9_]*\.printStackTrace\(\s*\)/g;
 const RESIDUAL_FILENAME_LOG_PATTERN = /Log\.[a-zA-Z]+\([^)\n]*fileName[^)\n]*\)/;
+const RESIDUAL_PRINT_STACK_TRACE_PATTERN = /\bprintStackTrace\s*\(/;
 
 /**
- * Strips receipt filename and URI logging from expo-share-intent's Android module.
+ * Strips receipt filename, URI, and stack-trace logging from expo-share-intent's Android module.
  */
 function sanitizeShareIntentKotlinSource(source) {
   let updated = source.replace(
@@ -32,10 +35,20 @@ function sanitizeShareIntentKotlinSource(source) {
     URI_ERROR_PATTERN,
     'notifyError("cannot retrieve shared file path")'
   );
+  updated = updated.replace(
+    PRINT_STACK_TRACE_PATTERN,
+    '// Privacy: exception stack traces must not log receipt URIs or paths.'
+  );
 
   if (RESIDUAL_FILENAME_LOG_PATTERN.test(updated)) {
     throw new Error(
       'expo-share-intent still logs fileName after privacy sanitization; update scripts/patch-share-intent-privacy.js.'
+    );
+  }
+
+  if (RESIDUAL_PRINT_STACK_TRACE_PATTERN.test(updated)) {
+    throw new Error(
+      'expo-share-intent still calls printStackTrace() after privacy sanitization; update scripts/patch-share-intent-privacy.js.'
     );
   }
 

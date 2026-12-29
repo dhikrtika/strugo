@@ -1,4 +1,5 @@
 import {
+  KNOWN_API_ERROR_CODES,
   submitReceiptText,
   type ExpenseRecord,
   type FetchLike,
@@ -6,19 +7,19 @@ import {
 } from './strukApi';
 
 const SAMPLE_PAYLOAD: SubmitReceiptPayload = {
-  id_permintaan: '7d0f3c52-9a41-4e0b-8c36-2b1f5e7a9d10',
-  teks: 'PEMBAYARAN QRIS BERHASIL\nWARUNG BU SARI\n28 Des 2026 12:14 WIB\nTotal Rp25.000',
-  tanggal_hari_ini: '2026-12-28',
-  simpan_walau_mirip: false,
+  request_id: '7d0f3c52-9a41-4e0b-8c36-2b1f5e7a9d10',
+  text: 'PEMBAYARAN QRIS BERHASIL\nWARUNG BU SARI\n28 Des 2026 12:14 WIB\nTotal Rp25.000',
+  today: '2026-12-28',
+  allow_duplicate: false,
 };
 
 const SAMPLE_EXPENSE: ExpenseRecord = {
   id: '3f8a1b6e-5c27-4d93-a1f4-6e0b9c2d7a51',
-  nominal: 25000,
+  amount: 25000,
   merchant: 'WARUNG BU SARI',
-  tanggal: '2026-12-28',
-  sumber: 'struk',
-  dibuat_pada: '2026-12-28T05:15:30Z',
+  spent_on: '2026-12-28',
+  source: 'receipt',
+  created_at: '2026-12-28T05:15:30Z',
 };
 
 function createJsonResponse(status: number, body: unknown): Response {
@@ -30,10 +31,23 @@ function createJsonResponse(status: number, body: unknown): Response {
   } as unknown as Response;
 }
 
-describe('submitReceiptText (POST /v1/struk)', () => {
+describe('submitReceiptText (POST /v1/receipts)', () => {
   afterEach(() => {
     jest.useRealTimers();
     jest.restoreAllMocks();
+  });
+
+  it('matches the exact 8 documented error codes in docs/api.md', () => {
+    expect(Array.from(KNOWN_API_ERROR_CODES).sort()).toEqual([
+      'amount_not_found',
+      'google_login_failed',
+      'invalid_session',
+      'method_not_allowed',
+      'not_found',
+      'possible_duplicate',
+      'server_error',
+      'validation_error',
+    ]);
   });
 
   it('sends the exact docs/api.md JSON contract and returns saved on 201', async () => {
@@ -53,7 +67,7 @@ describe('submitReceiptText (POST /v1/struk)', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('http://10.0.2.2:8000/v1/struk');
+    expect(url).toBe('http://10.0.2.2:8000/v1/receipts');
     expect(init?.method).toBe('POST');
     expect(init?.headers).toEqual({
       Accept: 'application/json',
@@ -94,20 +108,79 @@ describe('submitReceiptText (POST /v1/struk)', () => {
     });
   });
 
+  it('counts merchant length by Unicode code points: accepts 99 ASCII + 1 emoji (100 chars, 101 UTF-16 units)', async () => {
+    const emoji = '🍜';
+    expect(emoji.length).toBe(2);
+    const merchant100CodePoints = `${'A'.repeat(99)}${emoji}`;
+    expect(merchant100CodePoints.length).toBe(101);
+    expect(Array.from(merchant100CodePoints)).toHaveLength(100);
+
+    const expenseWithEmoji: ExpenseRecord = {
+      ...SAMPLE_EXPENSE,
+      merchant: merchant100CodePoints,
+    };
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue(createJsonResponse(201, expenseWithEmoji));
+
+    const result = await submitReceiptText({
+      apiUrl: 'http://10.0.2.2:8000',
+      authToken: 'sample-session-token',
+      payload: SAMPLE_PAYLOAD,
+      fetchImpl: fetchMock,
+    });
+
+    expect(result).toEqual({
+      kind: 'saved',
+      expense: expenseWithEmoji,
+    });
+  });
+
+  it('rejects merchant with 100 ASCII + 1 emoji (101 Unicode code points)', async () => {
+    const emoji = '🍜';
+    const merchant101CodePoints = `${'A'.repeat(100)}${emoji}`;
+    expect(Array.from(merchant101CodePoints)).toHaveLength(101);
+
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue(
+        createJsonResponse(201, {
+          ...SAMPLE_EXPENSE,
+          merchant: merchant101CodePoints,
+        })
+      );
+
+    const result = await submitReceiptText({
+      apiUrl: 'http://10.0.2.2:8000',
+      authToken: 'sample-session-token',
+      payload: SAMPLE_PAYLOAD,
+      fetchImpl: fetchMock,
+    });
+
+    expect(result).toEqual({
+      kind: 'server_error',
+      status: 201,
+      message:
+        'Balasan server tidak dapat dibaca. Pengeluaran mungkin sudah tersimpan. Coba lagi untuk memastikan.',
+      retryable: true,
+    });
+  });
+
   it.each([
     ['whitespace id', { ...SAMPLE_EXPENSE, id: '   ' }],
-    ['zero nominal', { ...SAMPLE_EXPENSE, nominal: 0 }],
-    ['negative nominal', { ...SAMPLE_EXPENSE, nominal: -500 }],
-    ['float nominal', { ...SAMPLE_EXPENSE, nominal: 25000.5 }],
-    ['nominal above max', { ...SAMPLE_EXPENSE, nominal: 1_000_000_001 }],
-    ['impossible calendar date', { ...SAMPLE_EXPENSE, tanggal: '2026-02-31' }],
-    ['invalid month date', { ...SAMPLE_EXPENSE, tanggal: '2026-13-01' }],
+    ['zero amount', { ...SAMPLE_EXPENSE, amount: 0 }],
+    ['negative amount', { ...SAMPLE_EXPENSE, amount: -500 }],
+    ['float amount', { ...SAMPLE_EXPENSE, amount: 25000.5 }],
+    ['amount above max', { ...SAMPLE_EXPENSE, amount: 1_000_000_001 }],
+    ['impossible calendar date', { ...SAMPLE_EXPENSE, spent_on: '2026-02-31' }],
+    ['invalid month date', { ...SAMPLE_EXPENSE, spent_on: '2026-13-01' }],
+    ['invalid source', { ...SAMPLE_EXPENSE, source: 'struk' }],
     ['blank non-null merchant', { ...SAMPLE_EXPENSE, merchant: '   ' }],
     [
       'merchant over 100 chars',
       { ...SAMPLE_EXPENSE, merchant: 'M'.repeat(101) },
     ],
-    ['blank dibuat_pada', { ...SAMPLE_EXPENSE, dibuat_pada: '  ' }],
+    ['blank created_at', { ...SAMPLE_EXPENSE, created_at: '  ' }],
   ])('rejects invalid 201 expense payload (%s)', async (_label, badExpense) => {
     const fetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
@@ -123,7 +196,8 @@ describe('submitReceiptText (POST /v1/struk)', () => {
     expect(result).toEqual({
       kind: 'server_error',
       status: 201,
-      message: 'Terjadi kesalahan saat mengirim struk. Coba lagi beberapa saat.',
+      message:
+        'Balasan server tidak dapat dibaca. Pengeluaran mungkin sudah tersimpan. Coba lagi untuk memastikan.',
       retryable: true,
     });
   });
@@ -134,13 +208,13 @@ describe('submitReceiptText (POST /v1/struk)', () => {
       .mockResolvedValue(
         createJsonResponse(409, {
           error: {
-            kode: 'mungkin_dobel',
-            pesan: 'Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?',
+            code: 'possible_duplicate',
+            message: 'Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?',
           },
-          pengeluaran: {
+          expense: {
             ...SAMPLE_EXPENSE,
-            nominal: 0,
-            tanggal: '2026-02-31',
+            amount: 0,
+            spent_on: '2026-02-31',
           },
         })
       );
@@ -155,21 +229,22 @@ describe('submitReceiptText (POST /v1/struk)', () => {
     expect(result).toEqual({
       kind: 'server_error',
       status: 409,
-      message: 'Terjadi kesalahan saat mengirim struk. Coba lagi beberapa saat.',
+      message:
+        'Terjadi gangguan pada server. Pengeluaran mungkin sudah tersimpan atau belum. Coba lagi untuk memastikan.',
       retryable: true,
     });
   });
 
-  it('handles 409 mungkin_dobel with a valid existing expense record', async () => {
+  it('handles 409 possible_duplicate with a valid existing expense record', async () => {
     const fetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
       .mockResolvedValue(
         createJsonResponse(409, {
           error: {
-            kode: 'mungkin_dobel',
-            pesan: 'Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?',
+            code: 'possible_duplicate',
+            message: 'Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?',
           },
-          pengeluaran: SAMPLE_EXPENSE,
+          expense: SAMPLE_EXPENSE,
         })
       );
 
@@ -187,14 +262,14 @@ describe('submitReceiptText (POST /v1/struk)', () => {
     });
   });
 
-  it('handles 422 nominal_tidak_terbaca as manual_fallback', async () => {
+  it('handles 422 amount_not_found as manual_fallback', async () => {
     const fetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
       .mockResolvedValue(
         createJsonResponse(422, {
           error: {
-            kode: 'nominal_tidak_terbaca',
-            pesan: 'Nominal tidak terbaca. Isi sendiri, ya.',
+            code: 'amount_not_found',
+            message: 'Nominal tidak terbaca. Isi sendiri, ya.',
           },
         })
       );
@@ -208,21 +283,21 @@ describe('submitReceiptText (POST /v1/struk)', () => {
 
     expect(result).toEqual({
       kind: 'manual_fallback',
-      code: 'nominal_tidak_terbaca',
+      code: 'amount_not_found',
       message: 'Nominal tidak terbaca. Isi sendiri, ya.',
     });
   });
 
-  it('handles 422 isian_tidak_valid on teks as manual_fallback', async () => {
+  it('handles 422 validation_error on text as manual_fallback', async () => {
     const fetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
       .mockResolvedValue(
         createJsonResponse(422, {
           error: {
-            kode: 'isian_tidak_valid',
-            pesan: 'Ada isian yang perlu diperbaiki.',
-            isian: {
-              teks: 'Teks struk tidak boleh kosong.',
+            code: 'validation_error',
+            message: 'Ada isian yang perlu diperbaiki.',
+            fields: {
+              text: 'Teks struk tidak boleh kosong.',
             },
           },
         })
@@ -237,21 +312,21 @@ describe('submitReceiptText (POST /v1/struk)', () => {
 
     expect(result).toEqual({
       kind: 'manual_fallback',
-      code: 'isian_tidak_valid',
+      code: 'validation_error',
       message: 'Teks struk tidak boleh kosong.',
     });
   });
 
-  it('returns non-retryable validation_error for 422 on fields other than teks', async () => {
+  it('returns non-retryable validation_error for 422 on fields other than text', async () => {
     const fetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
       .mockResolvedValue(
         createJsonResponse(422, {
           error: {
-            kode: 'isian_tidak_valid',
-            pesan: 'Ada isian yang perlu diperbaiki.',
-            isian: {
-              tanggal_hari_ini: 'Format tanggal tidak valid.',
+            code: 'validation_error',
+            message: 'Ada isian yang perlu diperbaiki.',
+            fields: {
+              today: 'Format tanggal tidak valid.',
             },
           },
         })
@@ -267,20 +342,20 @@ describe('submitReceiptText (POST /v1/struk)', () => {
     expect(result).toEqual({
       kind: 'validation_error',
       status: 422,
-      code: 'isian_tidak_valid',
+      code: 'validation_error',
       message: 'Format tanggal tidak valid.',
       retryable: false,
     });
   });
 
-  it('ignores raw server pesan and uses a generic Indonesian fallback when error.kode is unknown', async () => {
+  it('ignores raw server message and uses a neutral Indonesian fallback when error.code is unknown', async () => {
     const fetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
       .mockResolvedValue(
         createJsonResponse(500, {
           error: {
-            kode: 'undocumented_internal_fault',
-            pesan: 'RAW INTERNAL STACK TRACE OR UNTRUSTED TEXT',
+            code: 'undocumented_internal_fault',
+            message: 'RAW INTERNAL STACK TRACE OR UNTRUSTED TEXT',
           },
         })
       );
@@ -295,7 +370,8 @@ describe('submitReceiptText (POST /v1/struk)', () => {
     expect(result).toEqual({
       kind: 'server_error',
       status: 500,
-      message: 'Terjadi kesalahan saat mengirim struk. Coba lagi beberapa saat.',
+      message:
+        'Terjadi gangguan pada server. Pengeluaran mungkin sudah tersimpan atau belum. Coba lagi untuk memastikan.',
       retryable: true,
     });
     expect(result.kind === 'server_error' ? result.message : '').not.toContain(
@@ -303,14 +379,14 @@ describe('submitReceiptText (POST /v1/struk)', () => {
     );
   });
 
-  it('handles 401 sesi_tidak_berlaku as session_expired', async () => {
+  it('handles 401 invalid_session as session_expired', async () => {
     const fetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
       .mockResolvedValue(
         createJsonResponse(401, {
           error: {
-            kode: 'sesi_tidak_berlaku',
-            pesan: 'Sesi sudah berakhir. Masuk kembali.',
+            code: 'invalid_session',
+            message: 'Sesi sudah berakhir. Masuk kembali.',
           },
         })
       );
@@ -328,14 +404,14 @@ describe('submitReceiptText (POST /v1/struk)', () => {
     });
   });
 
-  it('handles 500 kesalahan_server as retryable server_error', async () => {
+  it('handles 500 server_error as retryable server_error', async () => {
     const fetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
       .mockResolvedValue(
         createJsonResponse(500, {
           error: {
-            kode: 'kesalahan_server',
-            pesan: 'Server sedang bermasalah. Coba lagi.',
+            code: 'server_error',
+            message: 'Server sedang bermasalah. Coba lagi.',
           },
         })
       );
@@ -350,13 +426,13 @@ describe('submitReceiptText (POST /v1/struk)', () => {
     expect(result).toEqual({
       kind: 'server_error',
       status: 500,
-      code: 'kesalahan_server',
+      code: 'server_error',
       message: 'Server sedang bermasalah. Coba lagi.',
       retryable: true,
     });
   });
 
-  it('handles offline network failures with a clear Indonesian message', async () => {
+  it('handles offline network failures with neutral uncertain Indonesian copy', async () => {
     const fetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
       .mockRejectedValue(new TypeError('Network request failed'));
@@ -370,11 +446,12 @@ describe('submitReceiptText (POST /v1/struk)', () => {
 
     expect(result.kind).toBe('network_error');
     if (result.kind === 'network_error') {
-      expect(result.message).toMatch(/koneksi internet|server tidak terjangkau/i);
+      expect(result.message).toMatch(/Koneksi terputus/i);
+      expect(result.message).toContain('mungkin sudah tersimpan atau belum');
     }
   });
 
-  it('handles non-JSON responses safely as server_error', async () => {
+  it('handles non-JSON responses safely as retryable server_error', async () => {
     const nonJsonResponse = {
       status: 502,
       ok: false,
@@ -396,7 +473,8 @@ describe('submitReceiptText (POST /v1/struk)', () => {
     expect(result).toEqual({
       kind: 'server_error',
       status: 502,
-      message: 'Terjadi kesalahan saat mengirim struk. Coba lagi beberapa saat.',
+      message:
+        'Terjadi gangguan pada server. Pengeluaran mungkin sudah tersimpan atau belum. Coba lagi untuk memastikan.',
       retryable: true,
     });
   });

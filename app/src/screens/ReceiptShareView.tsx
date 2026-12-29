@@ -28,7 +28,7 @@ export interface ReceiptShareViewProps {
   readonly state: ActiveReceiptFlowState;
   readonly isSubmitting?: boolean;
   readonly onConfirmDuplicate: (flowId: number) => void;
-  readonly onCancelDuplicate: () => void;
+  readonly onCancelDuplicate: (flowId: number) => void;
   readonly onRetry: (flowId: number) => void;
   readonly onDismiss: () => void;
   readonly onManualInputPress?: (reason: ManualFallbackReason) => void;
@@ -90,12 +90,12 @@ function ActionButton({
 function ExpensePreviewBlock({
   expense,
   merchantTestId,
-  nominalTestId,
+  amountTestId,
   dateTestId,
 }: {
   readonly expense: ExpenseRecord;
   readonly merchantTestId: string;
-  readonly nominalTestId: string;
+  readonly amountTestId: string;
   readonly dateTestId: string;
 }) {
   const hasMerchant = expense.merchant !== null;
@@ -117,8 +117,8 @@ function ExpensePreviewBlock({
 
       <View style={styles.previewRow}>
         <Text style={styles.rowLabel}>Nominal</Text>
-        <Text style={styles.rowAmount} testID={nominalTestId}>
-          {formatRupiah(expense.nominal)}
+        <Text style={styles.rowAmount} testID={amountTestId}>
+          {formatRupiah(expense.amount)}
         </Text>
       </View>
 
@@ -127,7 +127,7 @@ function ExpensePreviewBlock({
       <View style={styles.previewRow}>
         <Text style={styles.rowLabel}>Tanggal</Text>
         <Text style={styles.rowDate} testID={dateTestId}>
-          {formatIndonesianDate(expense.tanggal)}
+          {formatIndonesianDate(expense.spent_on)}
         </Text>
       </View>
     </View>
@@ -192,9 +192,9 @@ export function ReceiptShareView({
             minimumFontScale={0.75}
             numberOfLines={1}
             style={styles.heroAmount}
-            testID="saved-nominal"
+            testID="saved-amount"
           >
-            {formatRupiah(state.expense.nominal)}
+            {formatRupiah(state.expense.amount)}
           </Text>
 
           <View style={styles.detailList}>
@@ -214,7 +214,7 @@ export function ReceiptShareView({
             <View style={styles.detailRow}>
               <Text style={styles.rowLabel}>Tanggal</Text>
               <Text style={styles.rowDate} testID="saved-date">
-                {formatIndonesianDate(state.expense.tanggal)}
+                {formatIndonesianDate(state.expense.spent_on)}
               </Text>
             </View>
           </View>
@@ -246,7 +246,7 @@ export function ReceiptShareView({
           <ExpensePreviewBlock
             expense={state.existingExpense}
             merchantTestId="duplicate-merchant"
-            nominalTestId="duplicate-nominal"
+            amountTestId="duplicate-amount"
             dateTestId="duplicate-date"
           />
 
@@ -256,7 +256,7 @@ export function ReceiptShareView({
               flex
               label="Batal"
               variant="secondary"
-              onPress={onCancelDuplicate}
+              onPress={() => onCancelDuplicate(state.flowId)}
               testID="duplicate-cancel-button"
             />
             <ActionButton
@@ -334,25 +334,34 @@ export function ReceiptShareView({
       );
 
     case 'error': {
-      const errorTitle =
+      const isUncertainOutcome =
+        state.kind === 'network' ||
+        state.kind === 'timeout' ||
+        (state.kind === 'server' && state.canRetry);
+      const errorTitle = isUncertainOutcome
+        ? 'Belum pasti tersimpan'
+        : 'Struk tidak dapat disimpan';
+      const bannerLabel =
         state.kind === 'timeout'
-          ? 'Waktu tunggu server habis'
-          : 'Struk belum tersimpan';
+          ? 'Waktu tunggu habis'
+          : state.kind === 'network'
+            ? 'Koneksi terganggu'
+            : isUncertainOutcome
+              ? 'Status belum pasti'
+              : 'Gagal memproses';
 
       return (
         <View style={styles.sheet} testID="receipt-error">
           <View style={styles.bannerDanger}>
-            <Text style={styles.bannerDangerLabel}>
-              {state.kind === 'timeout'
-                ? 'Koneksi melambat'
-                : 'Gagal memproses'}
-            </Text>
+            <Text style={styles.bannerDangerLabel}>{bannerLabel}</Text>
             <Text style={styles.bannerDangerText} testID="receipt-error-message">
               {state.message}
             </Text>
           </View>
 
-          <Text style={styles.title}>{errorTitle}</Text>
+          <Text style={styles.title} testID="receipt-error-title">
+            {errorTitle}
+          </Text>
 
           <View style={styles.buttonRow}>
             <ActionButton

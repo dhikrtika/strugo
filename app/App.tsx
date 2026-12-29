@@ -155,7 +155,9 @@ export function StrugoApp({
         onConfirmDuplicate={(flowId) => {
           void confirmDuplicate(flowId);
         }}
-        onCancelDuplicate={cancelDuplicate}
+        onCancelDuplicate={(flowId) => {
+          cancelDuplicate(flowId);
+        }}
         onRetryReceipt={(flowId) => {
           void retry(flowId);
         }}

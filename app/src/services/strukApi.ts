@@ -10,40 +10,40 @@ export const MAX_MERCHANT_LENGTH = 100;
  * Any unrecognized error code must fall back to a generic Indonesian message.
  */
 export const KNOWN_API_ERROR_CODES = new Set<string>([
-  'login_google_gagal',
-  'sesi_tidak_berlaku',
-  'tidak_ditemukan',
-  'metode_tidak_didukung',
-  'mungkin_dobel',
-  'nominal_tidak_terbaca',
-  'isian_tidak_valid',
-  'kesalahan_server',
+  'google_login_failed',
+  'invalid_session',
+  'not_found',
+  'method_not_allowed',
+  'possible_duplicate',
+  'amount_not_found',
+  'validation_error',
+  'server_error',
 ]);
 
-export type ExpenseSource = 'struk' | 'manual';
+export type ExpenseSource = 'receipt' | 'manual';
 
 /**
- * Expense record wire contract returned by POST /v1/struk (201 & 409).
+ * Expense record wire contract returned by POST /v1/receipts (201 & 409).
  * Property names match docs/api.md JSON schema verbatim.
  */
 export interface ExpenseRecord {
   readonly id: string;
-  readonly nominal: number;
+  readonly amount: number;
   readonly merchant: string | null;
-  readonly tanggal: string;
-  readonly sumber: ExpenseSource;
-  readonly dibuat_pada: string;
+  readonly spent_on: string;
+  readonly source: ExpenseSource;
+  readonly created_at: string;
 }
 
 /**
- * Request body wire contract for POST /v1/struk.
+ * Request body wire contract for POST /v1/receipts.
  * Property names match docs/api.md JSON schema verbatim.
  */
 export interface SubmitReceiptPayload {
-  readonly id_permintaan: string;
-  readonly teks: string;
-  readonly tanggal_hari_ini: string;
-  readonly simpan_walau_mirip: boolean;
+  readonly request_id: string;
+  readonly text: string;
+  readonly today: string;
+  readonly allow_duplicate: boolean;
 }
 
 interface ParsedApiError {
@@ -65,13 +65,13 @@ export type SubmitReceiptResult =
     }
   | {
       readonly kind: 'manual_fallback';
-      readonly code: 'nominal_tidak_terbaca' | 'isian_tidak_valid';
+      readonly code: 'amount_not_found' | 'validation_error';
       readonly message: string;
     }
   | {
       readonly kind: 'validation_error';
       readonly status: 422;
-      readonly code: 'isian_tidak_valid';
+      readonly code: 'validation_error';
       readonly message: string;
       readonly retryable: false;
     }
@@ -113,11 +113,15 @@ export interface SubmitReceiptOptions {
 }
 
 const DEFAULT_NETWORK_ERROR_MESSAGE =
-  'Tidak ada koneksi internet atau server tidak terjangkau. Coba lagi nanti.';
+  'Koneksi terputus saat mengirim struk. Pengeluaran mungkin sudah tersimpan atau belum. Coba lagi untuk memastikan.';
 const DEFAULT_TIMEOUT_ERROR_MESSAGE =
-  'Waktu tunggu server habis. Struk mungkin sudah tersimpan atau belum. Coba lagi untuk memastikan.';
+  'Waktu tunggu server habis. Pengeluaran mungkin sudah tersimpan atau belum. Coba lagi untuk memastikan.';
+const DEFAULT_UNREADABLE_SAVED_MESSAGE =
+  'Balasan server tidak dapat dibaca. Pengeluaran mungkin sudah tersimpan. Coba lagi untuk memastikan.';
 const DEFAULT_SERVER_ERROR_MESSAGE =
-  'Terjadi kesalahan saat mengirim struk. Coba lagi beberapa saat.';
+  'Terjadi gangguan pada server. Pengeluaran mungkin sudah tersimpan atau belum. Coba lagi untuk memastikan.';
+const DEFAULT_NON_RETRYABLE_ERROR_MESSAGE =
+  'Permintaan tidak dapat diproses. Coba bagikan ulang struk atau isi manual.';
 const DEFAULT_DUPLICATE_MESSAGE =
   'Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?';
 const DEFAULT_MANUAL_FALLBACK_MESSAGE =
@@ -143,7 +147,8 @@ function isValidMerchant(value: unknown): value is string | null {
     return false;
   }
   const trimmed = value.trim();
-  return trimmed.length >= 1 && trimmed.length <= MAX_MERCHANT_LENGTH;
+  const codePointCount = Array.from(trimmed).length;
+  return codePointCount >= 1 && codePointCount <= MAX_MERCHANT_LENGTH;
 }
 
 /**
@@ -154,33 +159,33 @@ export function parseExpenseRecord(value: unknown): ExpenseRecord | null {
     return null;
   }
 
-  const { id, nominal, merchant, tanggal, sumber, dibuat_pada } = value;
-  const validSource = sumber === 'struk' || sumber === 'manual';
+  const { id, amount, merchant, spent_on, source, created_at } = value;
+  const validSource = source === 'receipt' || source === 'manual';
   const validAmount =
-    typeof nominal === 'number' &&
-    Number.isInteger(nominal) &&
-    nominal >= MIN_EXPENSE_AMOUNT &&
-    nominal <= MAX_EXPENSE_AMOUNT;
+    typeof amount === 'number' &&
+    Number.isInteger(amount) &&
+    amount >= MIN_EXPENSE_AMOUNT &&
+    amount <= MAX_EXPENSE_AMOUNT;
 
   if (
     !isNonEmptyString(id) ||
     !validAmount ||
     !isValidMerchant(merchant) ||
-    typeof tanggal !== 'string' ||
-    !isValidCalendarDate(tanggal) ||
+    typeof spent_on !== 'string' ||
+    !isValidCalendarDate(spent_on) ||
     !validSource ||
-    !isNonEmptyString(dibuat_pada)
+    !isNonEmptyString(created_at)
   ) {
     return null;
   }
 
   return {
     id: id.trim(),
-    nominal,
+    amount,
     merchant: merchant === null ? null : merchant.trim(),
-    tanggal,
-    sumber,
-    dibuat_pada: dibuat_pada.trim(),
+    spent_on,
+    source,
+    created_at: created_at.trim(),
   };
 }
 
@@ -189,18 +194,18 @@ function parseApiError(value: unknown): ParsedApiError | null {
     return null;
   }
 
-  const { kode, pesan, isian } = value.error;
-  if (!isNonEmptyString(kode) || typeof pesan !== 'string') {
+  const { code, message, fields } = value.error;
+  if (!isNonEmptyString(code) || typeof message !== 'string') {
     return null;
   }
 
-  const normalizedCode = kode.trim();
+  const normalizedCode = code.trim();
   const isKnownCode = KNOWN_API_ERROR_CODES.has(normalizedCode);
 
   let fieldErrors: Record<string, string> | undefined;
-  if (isRecord(isian)) {
+  if (isRecord(fields)) {
     fieldErrors = {};
-    for (const [key, fieldMessage] of Object.entries(isian)) {
+    for (const [key, fieldMessage] of Object.entries(fields)) {
       if (typeof fieldMessage === 'string' && fieldMessage.trim().length > 0) {
         fieldErrors[key] = fieldMessage.trim();
       }
@@ -209,7 +214,7 @@ function parseApiError(value: unknown): ParsedApiError | null {
 
   return {
     code: normalizedCode,
-    message: pesan.trim(),
+    message: message.trim(),
     isKnownCode,
     ...(fieldErrors && Object.keys(fieldErrors).length > 0
       ? { fieldErrors }
@@ -263,7 +268,7 @@ async function readResponseJsonWithAbort(
 }
 
 /**
- * Sends extracted receipt plain text to POST /v1/struk with timeout protection.
+ * Sends extracted receipt plain text to POST /v1/receipts with timeout protection.
  * Never logs raw receipt text or auth tokens, and never transmits image URIs.
  */
 export async function submitReceiptText({
@@ -279,13 +284,13 @@ export async function submitReceiptText({
   }
 
   const baseUrl = apiUrl.replace(/\/+$/, '');
-  const endpoint = `${baseUrl}/v1/struk`;
+  const endpoint = `${baseUrl}/v1/receipts`;
 
   const requestBody: SubmitReceiptPayload = {
-    id_permintaan: payload.id_permintaan,
-    teks: payload.teks,
-    tanggal_hari_ini: payload.tanggal_hari_ini,
-    simpan_walau_mirip: payload.simpan_walau_mirip,
+    request_id: payload.request_id,
+    text: payload.text,
+    today: payload.today,
+    allow_duplicate: payload.allow_duplicate,
   };
 
   const controller = new AbortController();
@@ -370,7 +375,7 @@ export async function submitReceiptText({
       return {
         kind: 'server_error',
         status: response.status,
-        message: DEFAULT_SERVER_ERROR_MESSAGE,
+        message: DEFAULT_UNREADABLE_SAVED_MESSAGE,
         retryable: true,
       };
     }
@@ -388,9 +393,9 @@ export async function submitReceiptText({
       };
     }
 
-    if (response.status === 409 && apiError?.code === 'mungkin_dobel') {
+    if (response.status === 409 && apiError?.code === 'possible_duplicate') {
       const existingExpense = isRecord(body)
-        ? parseExpenseRecord(body.pengeluaran)
+        ? parseExpenseRecord(body.expense)
         : null;
       if (existingExpense) {
         return {
@@ -409,20 +414,20 @@ export async function submitReceiptText({
     }
 
     if (response.status === 422 && apiError && apiError.isKnownCode) {
-      if (apiError.code === 'nominal_tidak_terbaca') {
+      if (apiError.code === 'amount_not_found') {
         return {
           kind: 'manual_fallback',
-          code: 'nominal_tidak_terbaca',
+          code: 'amount_not_found',
           message: trustedMessage ?? DEFAULT_MANUAL_FALLBACK_MESSAGE,
         };
       }
 
-      if (apiError.code === 'isian_tidak_valid') {
-        if (apiError.fieldErrors?.teks) {
+      if (apiError.code === 'validation_error') {
+        if (apiError.fieldErrors?.text) {
           return {
             kind: 'manual_fallback',
-            code: 'isian_tidak_valid',
-            message: apiError.fieldErrors.teks,
+            code: 'validation_error',
+            message: apiError.fieldErrors.text,
           };
         }
 
@@ -432,7 +437,7 @@ export async function submitReceiptText({
         return {
           kind: 'validation_error',
           status: 422,
-          code: 'isian_tidak_valid',
+          code: 'validation_error',
           message:
             firstFieldMessage ??
             trustedMessage ??
@@ -443,12 +448,15 @@ export async function submitReceiptText({
     }
 
     const isRetryableStatus = response.status >= 500 || response.status === 408;
+    const defaultStatusMessage = isRetryableStatus
+      ? DEFAULT_SERVER_ERROR_MESSAGE
+      : DEFAULT_NON_RETRYABLE_ERROR_MESSAGE;
 
     if (apiError && !apiError.isKnownCode) {
       return {
         kind: 'server_error',
         status: response.status,
-        message: DEFAULT_SERVER_ERROR_MESSAGE,
+        message: defaultStatusMessage,
         retryable: isRetryableStatus,
       };
     }
@@ -457,7 +465,7 @@ export async function submitReceiptText({
       kind: 'server_error',
       status: response.status,
       ...(apiError ? { code: apiError.code } : {}),
-      message: trustedMessage ?? DEFAULT_SERVER_ERROR_MESSAGE,
+      message: trustedMessage ?? defaultStatusMessage,
       retryable: isRetryableStatus,
     };
   } finally {

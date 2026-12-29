@@ -19,7 +19,7 @@ interface HomeScreenProps {
   readonly envResult: EnvResult;
   readonly receiptState?: ReceiptFlowState;
   readonly onConfirmDuplicate?: (flowId: number) => void;
-  readonly onCancelDuplicate?: () => void;
+  readonly onCancelDuplicate?: (flowId: number) => void;
   readonly onRetryReceipt?: (flowId: number) => void;
   readonly onDismissReceipt?: () => void;
   readonly onManualInputPress?: (reason: ManualFallbackReason) => void;

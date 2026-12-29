@@ -62,7 +62,7 @@ Aplikasi React Native dan Expo untuk mencatat pengeluaran QRIS dan melihat sisa 
 
    - Buka gambar struk (contoh fiktif) di Galeri / Google Photos atau aplikasi pembayaran di Android Emulator / HP.
    - Ketuk **Bagikan (Share)** lalu pilih **Strugo**.
-   - Strugo akan membaca teks struk langsung di HP (gambar tidak pernah dikirim ke server) dan mengirim hanya teksnya ke `POST /v1/struk` (setelah login Google tersedia).
+   - Strugo akan membaca teks struk langsung di HP (gambar tidak pernah dikirim ke server) dan mengirim hanya teksnya ke `POST /v1/receipts` (setelah login Google tersedia).
 
 ## Catatan dukungan iOS (tindak lanjut)
 
@@ -94,7 +94,7 @@ app/
     ├── config/                     # Pembacaan dan validasi variabel environment
     ├── hooks/                      # State machine alur terima struk -> OCR -> kirim
     ├── screens/                    # Layar awal & tampilan status pemrosesan struk
-    ├── services/                   # OCR di HP, ekstraktor Share Intent, & klien POST /v1/struk
+    ├── services/                   # OCR di HP, ekstraktor Share Intent, & klien POST /v1/receipts
     ├── theme/                      # Token warna, tipografi, spasi, radius, & gerak
     └── utils/                      # Format tanggal lokal, rupiah, & generator UUID v4
 ```

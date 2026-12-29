@@ -5,11 +5,12 @@ Aplikasi React Native dan Expo untuk mencatat pengeluaran QRIS dan melihat sisa 
 ## Prasyarat
 
 - Node.js 22 LTS dan npm
-- Salah satu perangkat Android untuk menjalankan aplikasi:
-  - **HP Android fisik** dengan aplikasi **Expo Go** (dari Google Play Store) di jaringan Wi-Fi yang sama dengan komputer, atau
-  - **Android Emulator** lewat Android Studio (SDK + AVD sudah terpasang)
+- Untuk fitur **menu Share Android** dan **pembacaan teks struk di HP (OCR)**:
+  - Wajib memakai **Android Development Build** (bukan **Expo Go**), karena `expo-share-intent` (intent filter `image/*` di `AndroidManifest.xml`) dan `expo-text-extractor` (Google ML Kit Text Recognition di perangkat) membutuhkan modul native.
+  - Android Studio (Android SDK + Android Emulator atau HP Android fisik dengan USB debugging aktif) dan JDK 17.
+- **Expo Go** hanya cocok untuk melihat tampilan dasar tanpa fitur Share Intent dan OCR di HP.
 
-## Menjalankan aplikasi di Android
+## Menjalankan aplikasi di Android (Development Build)
 
 1. Masuk ke folder `app/` dan pasang dependensi:
 
@@ -48,46 +49,52 @@ Aplikasi React Native dan Expo untuk mencatat pengeluaran QRIS dan melihat sisa 
 
    Jangan pernah memasukkan berkas `.env` ke Git.
 
-4. Jalankan Expo:
+4. Bangun dan jalankan **Android Development Build** (otomatis menjalankan Expo prebuild untuk `androidIntentFilters: ["image/*"]` dan menghubungkan modul ML Kit OCR):
 
-   - Untuk **HP Android fisik (Expo Go)**:
+   ```sh
+   npx expo prebuild --platform android --clean
+   npx expo run:android
+   ```
 
-     ```sh
-     npm start
-     ```
+   Folder `app/android/` (dan `app/ios/` bila dibangun di macOS) adalah hasil generate lokal dan sudah diabaikan oleh `.gitignore`. Jangan masukkan folder hasil prebuild ke Git.
 
-     Pindai kode QR yang muncul di terminal menggunakan aplikasi **Expo Go** di HP Android.
+5. Menguji alur **Bagikan struk** di Android:
 
-   - Untuk **Android Emulator**:
+   - Buka gambar struk (contoh fiktif) di Galeri / Google Photos atau aplikasi pembayaran di Android Emulator / HP.
+   - Ketuk **Bagikan (Share)** lalu pilih **Strugo**.
+   - Strugo akan membaca teks struk langsung di HP (gambar tidak pernah dikirim ke server) dan mengirim hanya teksnya ke `POST /v1/receipts` (setelah login Google tersedia).
 
-     ```sh
-     npm run android
-     ```
+## Catatan dukungan iOS (tindak lanjut)
 
-   Jika halaman awal **Strugo** tampil dan menampilkan alamat server sesuai `.env`, kerangka aplikasi sudah berjalan dengan benar.
+Konfigurasi plugin `expo-share-intent` di `app/app.json` sudah menyiapkan `scheme: "strugo"`, `ios.bundleIdentifier`, dan `iosActivationRules` (`NSExtensionActivationSupportsImageWithMaxCount: 1`), serta `expo-text-extractor` mendukung Apple Vision OCR di iOS. Build dan verifikasi Share Extension iOS (`npx expo prebuild --platform ios` + `npx expo run:ios` di macOS atau EAS Build) akan diselesaikan pada tahap iPhone setelah alur Android selesai.
 
 ## Pengujian dan pemeriksaan kode
 
 Jalankan dari dalam folder `app/`:
 
 ```sh
-npm test        # jalankan semua tes (sekali jalan, tanpa watch)
-npm run lint    # periksa aturan ESLint
+npx expo-doctor   # periksa kompatibilitas dependensi & konfigurasi Expo
+npm run lint      # periksa aturan ESLint
 npm run typecheck # periksa tipe TypeScript
+npm test          # jalankan semua tes (sekali jalan, tanpa watch)
 ```
 
-Pemeriksaan ini juga dijalankan otomatis oleh GitHub Actions (`.github/workflows/app-ci.yml`) di setiap pull request.
+Pemeriksaan lint, typecheck, dan test juga dijalankan otomatis oleh GitHub Actions (`.github/workflows/app-ci.yml`) di setiap pull request.
 
 ## Struktur folder
 
 ```text
 app/
-├── App.tsx                 # Titik masuk utama aplikasi
-├── index.ts                # Registrasi root component Expo
-├── app.json                # Konfigurasi Expo & Android
-├── .env.example            # Contoh variabel environment (aman masuk Git)
-├── assets/                 # Ikon dan splash screen aplikasi
+├── App.tsx                         # Titik masuk utama aplikasi & listener Share Intent
+├── index.ts                        # Registrasi root component Expo
+├── app.json                        # Konfigurasi Expo, Android intent filter image/*, & iOS
+├── .env.example                    # Contoh variabel environment (aman masuk Git)
+├── assets/                         # Ikon dan splash screen aplikasi
 └── src/
-    ├── config/             # Pembacaan dan validasi variabel environment
-    └── screens/            # Layar aplikasi
+    ├── config/                     # Pembacaan dan validasi variabel environment
+    ├── hooks/                      # State machine alur terima struk -> OCR -> kirim
+    ├── screens/                    # Layar awal & tampilan status pemrosesan struk
+    ├── services/                   # OCR di HP, ekstraktor Share Intent, & klien POST /v1/receipts
+    ├── theme/                      # Token warna, tipografi, spasi, radius, & gerak
+    └── utils/                      # Format tanggal lokal, rupiah, & generator UUID v4
 ```

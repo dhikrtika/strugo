@@ -3,6 +3,7 @@ import tempfile
 
 test_folder = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = f"sqlite:///{test_folder.name}/test.db"
+os.environ["GOOGLE_CLIENT_ID"] = "test-client-id"
 
 import pytest
 from alembic import command

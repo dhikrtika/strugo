@@ -111,7 +111,7 @@ Urutan kerja server setelah login dan isian diperiksa:
 
 1. Jika `request_id` sudah pernah berhasil, balas dengan pengeluaran yang dulu.
 2. Ambil nominal, merchant, dan tanggal, lalu buang teksnya. Biaya admin dan nomor referensi bukan nominal.
-3. Jika nominal tidak terbaca, atau terbaca tetapi di luar batas 1 sampai 1000000000, balas 422 `amount_not_found`. Tidak ada yang disimpan.
+3. Jika struk tidak jelas atau tanggalnya dua hari atau lebih setelah `today`, server membalas 422 `amount_not_found` tanpa menyimpan apa pun. Hal yang sama berlaku jika nominal tidak terbaca atau di luar rentang 1 sampai 1000000000.
 4. Jika merchant tidak terbaca, isi `null`. Jika lebih dari 100 karakter, potong. Jika tanggal tidak terbaca, pakai `today`.
 5. Periksa kemungkinan dobel, lalu simpan. Jika `allow_duplicate` bernilai `true`, lewati pemeriksaan dobel dan langsung simpan.
 

@@ -543,6 +543,36 @@ describe('submitReceiptText (POST /v1/receipts)', () => {
     }
   });
 
+  it('rejects redirected responses on POST /v1/receipts as non-retryable server_error', async () => {
+    const redirectedResponse = {
+      status: 201,
+      ok: true,
+      redirected: true,
+      text: jest.fn().mockResolvedValue(JSON.stringify(SAMPLE_EXPENSE)),
+      json: jest.fn().mockResolvedValue(SAMPLE_EXPENSE),
+    } as unknown as Response;
+
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue(redirectedResponse);
+
+    const result = await submitReceiptText({
+      apiUrl: 'http://10.0.2.2:8000',
+      authToken: 'sample-session-token',
+      payload: SAMPLE_PAYLOAD,
+      fetchImpl: fetchMock,
+    });
+
+    expect(result).toEqual({
+      kind: 'server_error',
+      status: 201,
+      message:
+        'Permintaan tidak dapat diproses. Coba bagikan ulang struk atau isi manual.',
+      retryable: false,
+    });
+    expect(redirectedResponse.text).not.toHaveBeenCalled();
+  });
+
   it('returns aborted when an external caller signal cancels the request', async () => {
     const externalController = new AbortController();
     const fetchMock = jest

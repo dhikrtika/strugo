@@ -14,6 +14,8 @@ const INDONESIAN_MONTHS_SHORT = [
 ] as const;
 
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const STRICT_ISO_TIMESTAMP_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-](\d{2}):(\d{2}))$/;
 
 function getDaysInMonth(year: number, month: number): number {
   switch (month) {
@@ -51,6 +53,61 @@ export function isValidCalendarDate(isoDate: string): boolean {
   }
 
   return day >= 1 && day <= getDaysInMonth(year, month);
+}
+
+/**
+ * Strictly parses an ISO-8601 timestamp requiring a real calendar date,
+ * valid wall-clock time, and explicit timezone (`Z` or `±HH:MM`).
+ * Returns UTC epoch milliseconds or null when invalid.
+ */
+export function parseStrictIsoTimestampMs(value: string): number | null {
+  const trimmed = value.trim();
+  const match = STRICT_ISO_TIMESTAMP_PATTERN.exec(trimmed);
+  if (!match) {
+    return null;
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const fractional = match[7];
+  const timezone = match[8];
+
+  if (!isValidCalendarDate(`${match[1]}-${match[2]}-${match[3]}`)) {
+    return null;
+  }
+
+  if (hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+
+  let offsetMs = 0;
+  if (timezone !== 'Z') {
+    const offsetHours = Number(match[9]);
+    const offsetMinutes = Number(match[10]);
+    if (offsetHours > 23 || offsetMinutes > 59) {
+      return null;
+    }
+    const sign = timezone.startsWith('+') ? 1 : -1;
+    offsetMs = sign * (offsetHours * 60 + offsetMinutes) * 60_000;
+  }
+
+  const milliseconds = fractional
+    ? Number(fractional.slice(0, 3).padEnd(3, '0'))
+    : 0;
+
+  const utcMs =
+    Date.UTC(year, month - 1, day, hour, minute, second, milliseconds) -
+    offsetMs;
+
+  return Number.isFinite(utcMs) ? utcMs : null;
+}
+
+export function isValidStrictIsoTimestamp(value: string): boolean {
+  return parseStrictIsoTimestampMs(value) !== null;
 }
 
 export function formatLocalDate(date: Date = new Date()): string {

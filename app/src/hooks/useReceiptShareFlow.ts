@@ -83,7 +83,7 @@ export interface UseReceiptShareFlowOptions {
   readonly createRequestId?: () => string;
   readonly getTodayLocalDate?: () => string;
   readonly requestTimeoutMs?: number;
-  readonly onSessionExpired?: (message: string) => void;
+  readonly onSessionExpired?: (message: string, rejectedToken: string) => void;
   readonly onOpenManualInput?: (reason: ManualFallbackReason) => void;
 }
 
@@ -237,6 +237,7 @@ export function useReceiptShareFlow({
       abortControllerRef.current = controller;
       isSubmittingRef.current = true;
       pendingSubmissionRef.current = payload;
+      const requestToken = normalizedAuthToken;
 
       if (mountedRef.current && flowId === flowIdRef.current) {
         commitState({
@@ -249,7 +250,7 @@ export function useReceiptShareFlow({
       try {
         const result = await submitReceipt({
           apiUrl: normalizedApiUrl,
-          authToken: normalizedAuthToken,
+          authToken: requestToken,
           payload,
           timeoutMs: requestTimeoutMs,
           signal: controller.signal,
@@ -317,7 +318,7 @@ export function useReceiptShareFlow({
               flowId,
               message: result.message,
             });
-            onSessionExpired?.(result.message);
+            onSessionExpired?.(result.message, requestToken);
             return;
 
           case 'timeout':

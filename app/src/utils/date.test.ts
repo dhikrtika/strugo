@@ -3,6 +3,8 @@ import {
   formatLocalDate,
   formatRupiah,
   isValidCalendarDate,
+  isValidStrictIsoTimestamp,
+  parseStrictIsoTimestampMs,
 } from './date';
 
 describe('date and Rupiah utilities', () => {
@@ -50,6 +52,37 @@ describe('date and Rupiah utilities', () => {
       expect(isValidCalendarDate('2026-01-00')).toBe(false);
       expect(isValidCalendarDate('28-12-2026')).toBe(false);
       expect(isValidCalendarDate('2026-12-28T00:00:00Z')).toBe(false);
+    });
+  });
+
+  describe('parseStrictIsoTimestampMs / isValidStrictIsoTimestamp', () => {
+    it('parses valid ISO-8601 timestamps with Z or explicit timezone offset', () => {
+      expect(isValidStrictIsoTimestamp('2027-01-27T05:00:00Z')).toBe(true);
+      expect(parseStrictIsoTimestampMs('2027-01-27T05:00:00Z')).toBe(
+        Date.UTC(2027, 0, 27, 5, 0, 0, 0)
+      );
+      expect(parseStrictIsoTimestampMs('2027-01-27T12:00:00+07:00')).toBe(
+        Date.UTC(2027, 0, 27, 5, 0, 0, 0)
+      );
+      expect(parseStrictIsoTimestampMs('2027-01-27T00:00:00.25-05:00')).toBe(
+        Date.UTC(2027, 0, 27, 5, 0, 0, 250)
+      );
+      expect(isValidStrictIsoTimestamp('2028-02-29T23:59:59.999999Z')).toBe(
+        true
+      );
+    });
+
+    it('rejects timezone-less timestamps, impossible calendar dates, and invalid times', () => {
+      expect(isValidStrictIsoTimestamp('2027-01-01T00:00:00')).toBe(false);
+      expect(isValidStrictIsoTimestamp('2026-02-31T00:00:00Z')).toBe(false);
+      expect(isValidStrictIsoTimestamp('2026-13-01T00:00:00Z')).toBe(false);
+      expect(isValidStrictIsoTimestamp('2025-02-29T00:00:00Z')).toBe(false);
+      expect(isValidStrictIsoTimestamp('2027-01-01T24:00:00Z')).toBe(false);
+      expect(isValidStrictIsoTimestamp('2027-01-01T00:60:00Z')).toBe(false);
+      expect(isValidStrictIsoTimestamp('2027-01-01T00:00:00+24:00')).toBe(
+        false
+      );
+      expect(parseStrictIsoTimestampMs('2027-01-01T00:00:00')).toBeNull();
     });
   });
 

@@ -1,24 +1,20 @@
 import { isValidCalendarDate } from '../utils/date';
+import {
+  createRequestAbortScope,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  getTrustedApiErrorMessage,
+  isNonEmptyString,
+  isRecord,
+  KNOWN_API_ERROR_CODES,
+  parseApiError,
+  readResponseJsonWithAbort,
+  type FetchLike,
+} from './apiErrors';
 
-export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+export { DEFAULT_REQUEST_TIMEOUT_MS, KNOWN_API_ERROR_CODES, type FetchLike };
 export const MIN_EXPENSE_AMOUNT = 1;
 export const MAX_EXPENSE_AMOUNT = 1_000_000_000;
 export const MAX_MERCHANT_LENGTH = 100;
-
-/**
- * Exact allowlist of documented error codes from docs/api.md.
- * Any unrecognized error code must fall back to a generic Indonesian message.
- */
-export const KNOWN_API_ERROR_CODES = new Set<string>([
-  'google_login_failed',
-  'invalid_session',
-  'not_found',
-  'method_not_allowed',
-  'possible_duplicate',
-  'amount_not_found',
-  'validation_error',
-  'server_error',
-]);
 
 export type ExpenseSource = 'receipt' | 'manual';
 
@@ -44,13 +40,6 @@ export interface SubmitReceiptPayload {
   readonly text: string;
   readonly today: string;
   readonly allow_duplicate: boolean;
-}
-
-interface ParsedApiError {
-  readonly code: string;
-  readonly message: string;
-  readonly isKnownCode: boolean;
-  readonly fieldErrors?: Readonly<Record<string, string>>;
 }
 
 export type SubmitReceiptResult =
@@ -98,11 +87,6 @@ export type SubmitReceiptResult =
       readonly retryable: boolean;
     };
 
-export type FetchLike = (
-  input: string,
-  init?: RequestInit
-) => Promise<Response>;
-
 export interface SubmitReceiptOptions {
   readonly apiUrl: string;
   readonly authToken: string;
@@ -130,14 +114,6 @@ const DEFAULT_VALIDATION_ERROR_MESSAGE =
   'Permintaan tidak dapat diproses karena data tidak valid.';
 const DEFAULT_SESSION_EXPIRED_MESSAGE =
   'Sesi login berakhir. Silakan masuk kembali.';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0;
-}
 
 function isValidMerchant(value: unknown): value is string | null {
   if (value === null) {
@@ -189,84 +165,6 @@ export function parseExpenseRecord(value: unknown): ExpenseRecord | null {
   };
 }
 
-function parseApiError(value: unknown): ParsedApiError | null {
-  if (!isRecord(value) || !isRecord(value.error)) {
-    return null;
-  }
-
-  const { code, message, fields } = value.error;
-  if (!isNonEmptyString(code) || typeof message !== 'string') {
-    return null;
-  }
-
-  const normalizedCode = code.trim();
-  const isKnownCode = KNOWN_API_ERROR_CODES.has(normalizedCode);
-
-  let fieldErrors: Record<string, string> | undefined;
-  if (isRecord(fields)) {
-    fieldErrors = {};
-    for (const [key, fieldMessage] of Object.entries(fields)) {
-      if (typeof fieldMessage === 'string' && fieldMessage.trim().length > 0) {
-        fieldErrors[key] = fieldMessage.trim();
-      }
-    }
-  }
-
-  return {
-    code: normalizedCode,
-    message: message.trim(),
-    isKnownCode,
-    ...(fieldErrors && Object.keys(fieldErrors).length > 0
-      ? { fieldErrors }
-      : {}),
-  };
-}
-
-type ReadBodyResult =
-  | { readonly ok: true; readonly value: unknown }
-  | { readonly ok: false; readonly aborted: boolean };
-
-/**
- * Reads and parses the response body while honoring AbortSignal so stalled body reads
- * are terminated cleanly when the timeout or caller signal aborts.
- */
-async function readResponseJsonWithAbort(
-  response: Response,
-  signal: AbortSignal
-): Promise<ReadBodyResult> {
-  if (signal.aborted) {
-    return { ok: false, aborted: true };
-  }
-
-  let onAbort: (() => void) | null = null;
-  const abortPromise = new Promise<ReadBodyResult>((resolve) => {
-    onAbort = () => {
-      resolve({ ok: false, aborted: true });
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-
-  const bodyPromise: Promise<ReadBodyResult> = (async () => {
-    try {
-      const parsed =
-        typeof response.text === 'function'
-          ? JSON.parse(await response.text())
-          : await response.json();
-      return { ok: true, value: parsed };
-    } catch {
-      return { ok: false, aborted: signal.aborted };
-    }
-  })();
-
-  try {
-    return await Promise.race([bodyPromise, abortPromise]);
-  } finally {
-    if (onAbort) {
-      signal.removeEventListener('abort', onAbort);
-    }
-  }
-}
-
 /**
  * Sends extracted receipt plain text to POST /v1/receipts with timeout protection.
  * Never logs raw receipt text or auth tokens, and never transmits image URIs.
@@ -293,30 +191,7 @@ export async function submitReceiptText({
     allow_duplicate: payload.allow_duplicate,
   };
 
-  const controller = new AbortController();
-  let didTimeout = false;
-  let didExternalAbort = false;
-
-  const handleExternalAbort = () => {
-    didExternalAbort = true;
-    controller.abort();
-  };
-
-  if (externalSignal) {
-    externalSignal.addEventListener('abort', handleExternalAbort, {
-      once: true,
-    });
-  }
-
-  const effectiveTimeoutMs =
-    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
-      ? timeoutMs
-      : DEFAULT_REQUEST_TIMEOUT_MS;
-
-  const timeoutId = setTimeout(() => {
-    didTimeout = true;
-    controller.abort();
-  }, effectiveTimeoutMs);
+  const abortScope = createRequestAbortScope(timeoutMs, externalSignal);
 
   try {
     let response: Response;
@@ -329,16 +204,16 @@ export async function submitReceiptText({
           Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify(requestBody),
-        signal: controller.signal,
+        signal: abortScope.signal,
       });
     } catch {
-      if (didTimeout) {
+      if (abortScope.didTimeout()) {
         return {
           kind: 'timeout',
           message: DEFAULT_TIMEOUT_ERROR_MESSAGE,
         };
       }
-      if (didExternalAbort || externalSignal?.aborted) {
+      if (abortScope.didExternalAbort()) {
         return { kind: 'aborted' };
       }
       return {
@@ -347,12 +222,21 @@ export async function submitReceiptText({
       };
     }
 
+    if (response.redirected === true) {
+      return {
+        kind: 'server_error',
+        status: response.status,
+        message: DEFAULT_NON_RETRYABLE_ERROR_MESSAGE,
+        retryable: false,
+      };
+    }
+
     const bodyResult = await readResponseJsonWithAbort(
       response,
-      controller.signal
+      abortScope.signal
     );
     if (!bodyResult.ok && bodyResult.aborted) {
-      if (didTimeout) {
+      if (abortScope.didTimeout()) {
         return {
           kind: 'timeout',
           message: DEFAULT_TIMEOUT_ERROR_MESSAGE,
@@ -381,10 +265,7 @@ export async function submitReceiptText({
     }
 
     const apiError = parseApiError(body);
-    const trustedMessage =
-      apiError && apiError.isKnownCode && apiError.message.length > 0
-        ? apiError.message
-        : null;
+    const trustedMessage = getTrustedApiErrorMessage(apiError);
 
     if (response.status === 401) {
       return {
@@ -469,9 +350,6 @@ export async function submitReceiptText({
       retryable: isRetryableStatus,
     };
   } finally {
-    clearTimeout(timeoutId);
-    if (externalSignal) {
-      externalSignal.removeEventListener('abort', handleExternalAbort);
-    }
+    abortScope.cleanup();
   }
 }

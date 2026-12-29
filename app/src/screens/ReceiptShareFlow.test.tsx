@@ -1070,9 +1070,10 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     );
   });
 
-  it('invokes onSessionExpired on 401 invalid_session and cleans up non-image shared files', async () => {
+  it('invokes onSessionExpired on 401 invalid_session, clears stored session, returns to login, and cleans up non-image shared files', async () => {
     const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
     const onSessionExpired = jest.fn();
+    const clearStoredSession = jest.fn().mockResolvedValue(undefined);
     const fetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
       .mockResolvedValue(
@@ -1087,6 +1088,7 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     const authRender = await render(
       <StrugoApp
         authToken={FAKE_TOKEN_A}
+        clearStoredSession={clearStoredSession}
         extractText={extractTextMock}
         cleanupCachedImage={jest.fn().mockResolvedValue(true)}
         submitReceipt={(options) =>
@@ -1099,10 +1101,15 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId('receipt-auth-required')).toBeTruthy();
+      expect(screen.getByTestId('login-session-expired-banner')).toBeTruthy();
     });
+    expect(screen.getByTestId('login-session-expired-banner')).toHaveTextContent(
+      'Sesi berakhir. Masuk lagi untuk melanjutkan.'
+    );
+    expect(clearStoredSession).toHaveBeenCalledTimes(1);
     expect(onSessionExpired).toHaveBeenCalledWith(
-      'Sesi berakhir. Silakan masuk lagi.'
+      'Sesi berakhir. Silakan masuk lagi.',
+      FAKE_TOKEN_A
     );
     await authRender.unmount();
 

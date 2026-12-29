@@ -28,13 +28,17 @@
       [
         "expo-share-intent",
         {
-          "androidIntentFilters": ["image/*"],
+          "androidIntentFilters": [
+            "image/*"
+          ],
           "iosActivationRules": {
             "NSExtensionActivationSupportsImageWithMaxCount": 1
           }
         }
       ],
-      "./plugins/withShareIntentPrivacy"
+      "./plugins/withShareIntentPrivacy",
+      "expo-secure-store",
+      "@react-native-google-signin/google-signin"
     ]
   }
 }

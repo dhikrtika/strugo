@@ -3,11 +3,13 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from threading import Barrier
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
+from sqlalchemy.exc import IntegrityError
 
 from auth import create_session, get_or_create_user
 from database import engine
@@ -136,6 +138,41 @@ def test_retry_returns_original_for_this_user_only(db, headers):
     assert db.query(Expense).count() == 2
 
 
+@pytest.mark.parametrize("next_user", ["user-a", "user-b"])
+def test_save_after_failed_commit(db, headers, observer, next_user):
+    other = login(db, "user-b")
+    with observer:
+        # A shared lock permits INSERT but prevents COMMIT.
+        observer.execute("BEGIN")
+        observer.execute("SELECT count(*) FROM expenses").fetchone()
+        failed = send(headers, text="Total Rp70.001")
+        assert failed.status_code == 500
+
+    if next_user == "user-a":
+        response = send(headers, text="Total Rp70.001")
+        amount = 70001
+    else:
+        response = send(other, text="Total Rp81.000", request_id=str(uuid4()))
+        amount = 81000
+    assert response.status_code == 201
+    rows = observer.execute(
+        "SELECT expenses.id, users.google_sub, expenses.amount "
+        "FROM expenses JOIN users ON users.id = expenses.user_id"
+    ).fetchall()
+    assert rows == [(UUID(response.json()["id"]).hex, next_user, amount)]
+
+
+def test_ordinary_errors_reuse_connection(headers):
+    with engine.connect() as connection:
+        original = connection.connection.driver_connection
+    assert send({"Authorization": "Bearer unknown"}).status_code == 401
+    assert send(headers, text="?").status_code == 422
+    assert send(headers).status_code == 201
+    assert send(headers, request_id=str(uuid4())).status_code == 409
+    with engine.connect() as connection:
+        assert connection.connection.driver_connection is original
+
+
 def test_simultaneous_retries(db, headers):
     ready = Barrier(2, timeout=5)
 
@@ -170,14 +207,42 @@ def test_retry_saved_while_reading_is_not_a_duplicate(db, headers, monkeypatch):
     assert response.json()["id"] == str(db.scalars(select(Expense)).one().id)
 
 
+def save_competing_expense(expense):
+    with engine.begin() as other:
+        other.execute(Expense.__table__.insert().values(
+            user_id=expense.user_id, request_id=expense.request_id, amount=1,
+            spent_on=expense.spent_on, source="receipt",
+        ))
+
+
+@pytest.mark.parametrize("code, constraint, status", [
+    ("23505", "uq_expenses_user_request", 201),
+    ("23505", "expenses_pkey", 500),
+    ("23514", "uq_expenses_user_request", 500),
+])
+def test_postgres_request_conflict(db, headers, code, constraint, status):
+    def fail_insert(mapper, connection, expense):
+        save_competing_expense(expense)
+        driver_error = Exception()
+        driver_error.sqlstate = code
+        driver_error.diag = SimpleNamespace(constraint_name=constraint)
+        raise IntegrityError(None, None, driver_error)
+
+    event.listen(Expense, "before_insert", fail_insert)
+    try:
+        response = send(headers)
+    finally:
+        event.remove(Expense, "before_insert", fail_insert)
+    assert response.status_code == status
+    saved = db.scalars(select(Expense)).one()
+    if status == 201:
+        assert response.json()["id"] == str(saved.id)
+
+
 def test_other_integrity_error_stays_500_even_when_a_retry_succeeded(db, headers):
     def fail_check(mapper, connection, expense):
         # Commit the competing row, then fail the amount check on our own insert.
-        with engine.begin() as other:
-            other.execute(Expense.__table__.insert().values(
-                user_id=expense.user_id, request_id=expense.request_id, amount=1,
-                spent_on=expense.spent_on, source="receipt",
-            ))
+        save_competing_expense(expense)
         expense.amount = 0
 
     event.listen(Expense, "before_insert", fail_check)
@@ -251,6 +316,14 @@ def test_missing_merchant_and_date_fallback(headers, printed, expected):
     assert response.status_code == 201
     assert response.json()["merchant"] is None
     assert response.json()["spent_on"] == expected
+
+
+def test_database_error_hides_parameters(db):
+    marker = "PRIVATE-PARAMETER-MARKER"
+    db.add_all([User(google_sub=marker), User(google_sub=marker)])
+    with pytest.raises(IntegrityError) as error:
+        db.flush()
+    assert marker not in str(error.value)
 
 
 def test_private_text_never_escapes_even_on_failure(db, headers, caplog, monkeypatch):

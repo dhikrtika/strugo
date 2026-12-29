@@ -520,6 +520,19 @@ def logout(token):
     return client.delete("/v1/auth/session", headers={"Authorization": f"Bearer {token}"})
 
 
+@pytest.mark.parametrize("operation", ["login", "logout"])
+def test_auth_commit_failure_keeps_original_session(db, google_token, observer, operation):
+    token = login(google_token()).json()["token"]
+    with observer:
+        observer.execute("BEGIN")
+        observer.execute("SELECT count(*) FROM login_sessions").fetchone()
+        response = login(google_token()) if operation == "login" else logout(token)
+        assert response.status_code == 500
+
+    session = db.query(LoginSession).one()
+    assert session.token_hash == auth.hash_token(token)
+
+
 def assert_invalid_session(response):
     assert response.status_code == 401
     assert response.headers["www-authenticate"] == "Bearer"

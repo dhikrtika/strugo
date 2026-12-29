@@ -45,10 +45,12 @@ def expense_data(expense: Expense):
 def request_id_conflict(error: IntegrityError):
     # PostgreSQL reports the constraint name, SQLite reports its columns.
     diagnostic = getattr(error.orig, "diag", None)
-    return (
-        getattr(diagnostic, "constraint_name", None) == "uq_expenses_user_request"
-        or str(error.orig) == "UNIQUE constraint failed: expenses.user_id, expenses.request_id"
-    )
+    if diagnostic is not None:
+        return (
+            getattr(error.orig, "sqlstate", None) == "23505"
+            and getattr(diagnostic, "constraint_name", None) == "uq_expenses_user_request"
+        )
+    return str(error.orig) == "UNIQUE constraint failed: expenses.user_id, expenses.request_id"
 
 
 def save_receipt(db: Session, user_id: int, body: ReceiptRequest):

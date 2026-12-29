@@ -774,6 +774,46 @@ def test_not_an_expense(status):
     assert read_receipt(f"{status}\nTotal dibayar Rp22.000").amount is None
 
 
+@pytest.mark.parametrize("text, amount, merchant", [
+    ("Transaksi Berhasil\nWARUNG NASI UJI\nTotal Transaksi Rp15.500\nTop up saldo kamu sekarang!",
+     15500, "WARUNG NASI UJI"),
+    ("Pembayaran Berhasil\nTOKO UJI\nTotal Rp12.000\nCek promo top up GoPay", 12000, "TOKO UJI"),
+    ("Kedai Embun\nDebit Rp18.000\nIsi ulang saldo kamu di sini", 18000, "Kedai Embun"),
+    ("Kedai Embun\nDebit Rp18.000\nYuk isi saldo lewat aplikasi", 18000, "Kedai Embun"),
+    ("Kedai Embun\nDebit Rp18.000\nLihat promo top-up", 18000, "Kedai Embun"),
+    ("Kedai Embun\nDebit Rp18.000\nYuk isi saldo", 18000, "Kedai Embun"),
+    ("Kedai Embun\nDebit Rp18.000\nDapatkan bonus saat top up", 18000, "Kedai Embun"),
+])
+def test_top_up_advert_after_purchase(text, amount, merchant):
+    receipt = read_receipt(text)
+    assert (receipt.amount, receipt.merchant) == (amount, merchant)
+
+
+@pytest.mark.parametrize("text", [
+    "Top up berhasil\nTotal Rp100.000", "Pengembalian dana berhasil\nTotal Rp20.000",
+    "Total Bayar Rp20.000\nRefund Rp20.000\nPembayaran berhasil",
+    "Jenis transaksi: Top Up\nBerhasil\nTotal Rp50.000",
+    "GoPay\nTop Up Saldo\nBerhasil\nTotal Rp50.000",
+    "DANA\nIsi saldo GoPay\nBerhasil\nTotal Rp50.000",
+    "GoPay\nTop Up Dompet\nBerhasil\nTotal Rp50.000",
+    "Berhasil\nTotal Rp20.000\nTop Up GoPay",
+    "Berhasil\nTotal Rp20.000\nJika ada kendala, hubungi kami. Top Up",
+    "Berhasil\nTotal Rp20.000\nTop up paid",
+    "Berhasil\nTotal Rp20.000\nCek promo top up GoPay. Refund",
+    "Berhasil\nTotal Rp20.000\nCek promo top up GoPay. Transaksi gagal",
+    "Pembayaran berhasil\nTotal Rp20.000\nStatus: Isi saldo berhasil",
+    "Pembayaran berhasil\nTotal Rp20.000\nTipe transaksi: Isi Ulang Saldo GoPay",
+    "Berhasil\nTotal Rp20.000\nTop-up GoPay Rp20.000",
+    "Berhasil\nTotal Rp20.000\nPromo isi saldo 20.000",
+    "Berhasil\nTotal Rp20.000\nTransaction type: Top up",
+    "Berhasil\nTotal Rp20.000\nTransfer masuk Rp20.000",
+    "Berhasil\nTotal Rp20.000\nReversal", "Berhasil\nTotal Rp20.000\nStatus: VOID",
+    "Top\nUp\nBerhasil\nTotal Rp20.000", "Isi\nSaldo\nBerhasil\nTotal Rp20.000",
+])
+def test_deposit_or_return_is_still_not_spending(text):
+    assert read_receipt(text).amount is None
+
+
 @pytest.mark.parametrize("proof", [
     "Lunas", "Transaksi disetujui", "Paid", "Payment completed", "APPROVED",
     "Dibayar 40000", "Total dibayar Rp40.000", "Amount Paid: IDR 40,000",

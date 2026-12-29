@@ -64,46 +64,48 @@ def parse_date(value):
         return None
 
 
-# Reject failed or unfinished payments even if another line says "paid".
+# Reject unfinished payments, refunds, deposits and incoming transfers even after success.
 SUCCESS = re.compile(
     r"(?:(?:status|pembayaran|transaksi|payment|transaction|transfer|qris)[ :=]+)*"
     r"(?:(?:anda|is) )?(?:berhasil|sukses|lunas|paid|approved|disetujui|successful|success|succeeded|completed)"
     r"(?: diproses| pembayaran| transaksi| payment| transaction| (?:by|with) card)?[!. ✅]*", re.I,
 )
-FAILURE = re.compile(
-    r"\b(?:gagal|dibatalkan|batal|menunggu|menanti|pending|failed|failure|unsuccessful|"
+BLOCKED = re.compile(
+    r"\b(?:refund(?:ed)?|pengembalian dana|reversal|reversed|void(?:ed)?|(?:dana|uang|transfer) masuk|"
+    r"diterima dari|received from|(?P<deposit>top[ -]?up(?: saldo)?|isi (?:ulang )?saldo)|"
+    r"gagal|dibatalkan|batal|menunggu|menanti|pending|failed|failure|unsuccessful|"
     r"ditunda|tertunda|ditangguhkan|dalam proses|awaiting|(?<!tanggal )k[ea]daluw?arsa|expired|"
     r"cancelled|canceled|ditolak|declined|denied|(?<!berhasil )diproses|processing|unpaid|belum|"
     r"tidak|not|time ?out|payment required|pay now|bayar sekarang|perlu (?:dibayar|pembayaran)|"
-    r"deferred|masih berjalan|outstanding|in progress|on hold|dibekukan|rejected|"
-    r"(?:silakan|harap|mohon) bayar|dalam verifikasi|masih terbuka|"
-    r"(?:lakukan|selesaikan|ulangi) pembayaran|bayar sebelum)\b", re.I,
+    r"deferred|masih berjalan|outstanding|in progress|on hold|dibekukan|rejected|dalam verifikasi|"
+    r"masih terbuka|(?:silakan|harap|mohon) bayar|(?:lakukan|selesaikan|ulangi) pembayaran|bayar sebelum)\b", re.I,
 )
 # Ignore a conditional status in advice, leaving any later status visible.
-CONDITION = re.compile(
-    r"\b(?:jika|apabila|bila|kalau|if)\s(?:(?:pembayaran|transaksi|payment|transaction|"
-    r"transfer|anda|kamu|your|is|masih|tidak|not|belum)\s)*\w+", re.I,
-)
-# A completed refund, deposit or incoming transfer is not spending.
-NOT_EXPENSE = re.compile(
-    r"\b(?:refund(?:ed)?|pengembalian dana|reversal|reversed|void(?:ed)?|top[ -]?up|"
-    r"isi (?:ulang )?saldo|(?:dana|uang|transfer) masuk|diterima dari|received from)\b", re.I,
-)
+CONDITION = re.compile(r"\b(?:jika|apabila|bila|kalau|if)\s(?:(?:pembayaran|transaksi|payment|"
+                       r"transaction|transfer|anda|kamu|your|is|masih|tidak|not|belum)\s)*\w+", re.I)
 SHOP = re.compile(r"(?:warung|kedai|toko|kopi|kantin|kios|bakmi|rumah makan|angkringan)\b", re.I)
 
 
 def blocked(lines):
-    status = []
+    status, seen_price = [], False
     for index, line in enumerate(lines):
+        # A footer can advertise deposits. Keep titles, statuses, types and amounts.
+        seen_price = seen_price or CURRENCY.search(line) or re.search(r"\d{3}", line)
+        if seen_price and (kind := BLOCKED.search(line)) and kind["deposit"]:
+            rest = (line[:kind.start()] + line[kind.end():]).strip(" :=-")
+            title = not rest or TENDER.fullmatch(rest) or (line.startswith("jika ") and kind.end() == len(line))
+            detail = re.search(r"\d|\b(?:status|jenis|tipe|type|transaksi|transaction)\b", rest, re.I)
+            if not title and not detail and not any(SUCCESS.fullmatch(word) for word in rest.split()):
+                line = rest
         # A shop name can contain a status word, as in "Warung Gagal Diet".
         nickname = SHOP.match(line) and re.fullmatch(r"\w+ (?:gagal \w+(?: \w+)?|pending)", line, re.I)
         after_success = index and SUCCESS.fullmatch(lines[index - 1])
         if (nickname or after_success and re.fullmatch(r"Batal [A-Z]\w+", line)) and not re.search(
             r"\b(?:otomatis|status|pesanan|transfer|bayar|pembayaran|transaksi|payment|transaction)\b", line, re.I
         ):
-            continue
+            line = re.sub(r"\b(?:gagal|batal|pending)\b", "", line, flags=re.I)
         status.append(line)
-    return NOT_EXPENSE.search(" ".join(lines)) or FAILURE.search(" ".join(status))
+    return BLOCKED.search(" ".join(status))
 
 
 # Keep labels separate from values so columns and ordinary lines use the same rules.
@@ -168,9 +170,7 @@ def classify(line):
     if MONEY.fullmatch(line):
         return ("currency" if CURRENCY.match(line) else "number"), line
     if tender := TENDER.fullmatch(line):
-        if not tender[1] or re.search(r"\d", tender[1]):
-            return "tender", tender[1]
-        return "detail", line
+        return ("tender", tender[1]) if not tender[1] or re.search(r"\d", tender[1]) else ("detail", line)
     if COUNT.fullmatch(line) or re.search(
         r"^(?:di)?bayar (?:oleh|dengan|via|pakai|menggunakan|tunai|cash)\b|"
         r"\b(?:berlaku|valid|jatuh tempo|estimasi|estimate|berakhir|hingga|sampai)\b", line, re.I

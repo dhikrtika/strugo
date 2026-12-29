@@ -15,6 +15,8 @@ uv run fastapi dev main.py
 
 `cp` cukup sekali, untuk membuat setelan di komputermu. `alembic upgrade head` membuat atau memperbarui tabel database, jadi jalankan lagi setiap ada migrasi baru.
 
+Isi `GOOGLE_CLIENT_ID` di `.env` dengan ID klien OAuth Google untuk server Strugo. Server memakainya untuk memastikan token Google ditujukan ke Strugo.
+
 Buka http://127.0.0.1:8000/health. Hasilnya `{"status":"ok"}`. Dokumentasi API ada di http://127.0.0.1:8000/docs.
 
 ## Menjalankan tes

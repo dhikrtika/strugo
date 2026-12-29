@@ -6,6 +6,23 @@ from main import app
 client = TestClient(app)
 
 
+@pytest.mark.parametrize("method, path", [("POST", "/v1/auth/google"), ("GET", "/health")])
+@pytest.mark.parametrize("chunked", [False, True])
+def test_oversized_body(method, path, chunked):
+    body = b'{"id_token":"fake"}'.ljust(32769)
+    content = iter([body[:32000], body[32000:]]) if chunked else body
+    response = client.request(
+        method, path, content=content, headers={"Content-Type": "application/json"}
+    )
+
+    assert ("content-length" not in response.request.headers) == chunked
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "validation_error"
+    assert error["message"]
+    assert "fields" not in error
+
+
 @pytest.mark.parametrize(
     "body",
     [{}, {"id_token": ""}, {"id_token": "x" * 10001},

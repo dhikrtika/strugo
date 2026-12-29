@@ -1,12 +1,13 @@
 import logging
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 
 from auth import (
     create_session,
@@ -64,9 +65,23 @@ async def http_error(request: Request, exc: HTTPException):
 
 
 @app.middleware("http")
+async def read_limited_body(request: Request, call_next):
+    # Count streamed bytes even on routes that do not read a body.
+    await request.body()
+    return await call_next(request)
+
+
+# Keep the limiter inside our error handler so its plain 413 becomes JSON.
+app.add_middleware(RequestBodyLimitMiddleware, max_body_size=32 * 1024)
+
+
+@app.middleware("http")
 async def handle_server_error(request: Request, call_next):
     try:
-        return await call_next(request)
+        response = await call_next(request)
+        if response.status_code == 413:
+            return error_response("validation_error")
+        return response
     except Exception:
         # Stop here so Uvicorn never logs an exception containing a token.
         logger.error("Permintaan gagal diproses.")
@@ -78,14 +93,17 @@ class GoogleLoginRequest(BaseModel):
 
 
 @app.get("/health")
-def health():
+async def health():
     return {"status": "ok"}
 
 
 @app.post("/v1/auth/google")
-def login_with_google(body: GoogleLoginRequest, db: Session = Depends(get_db)):
+def login_with_google(
+    body: GoogleLoginRequest, response: Response, db: Session = Depends(get_db)
+):
     sub = verify_google_token(body.id_token)
     user = get_or_create_user(db, sub)
+    response.headers["Cache-Control"] = "no-store"
     return create_session(db, user)
 
 

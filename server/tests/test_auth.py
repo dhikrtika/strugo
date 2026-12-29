@@ -4,10 +4,11 @@ import secrets
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-from threading import Barrier
+from threading import Barrier, Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import anyio
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -81,6 +82,45 @@ def login(token, **extra):
     return client.post("/v1/auth/google", json={"id_token": token, **extra})
 
 
+def test_maximum_token_with_extra_fields_at_body_limit(db, google_token):
+    # Every three bytes of padding add four base64 characters.
+    padding = (10000 - len(google_token(padding=""))) * 3 // 4
+    token = google_token(padding="x" * padding)
+    assert len(token) == 10000
+    body = json.dumps({"id_token": token, "extra": 123, "sub": "ignored"}).encode()
+    response = client.post(
+        "/v1/auth/google",
+        content=body.ljust(32768),
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 200
+
+
+def test_health_while_login_waits_for_google(db, google_token, monkeypatch):
+    waiting = Event()
+    release = Event()
+    download = Request.__call__
+
+    def slow_download(*args, **kwargs):
+        waiting.set()
+        assert release.wait(5)
+        return download(*args, **kwargs)
+
+    monkeypatch.setattr(Request, "__call__", slow_download)
+    with TestClient(app) as shared, ThreadPoolExecutor(max_workers=2) as pool:
+        # A single login occupies the only sync worker in this test server.
+        shared.portal.call(anyio.to_thread.current_default_thread_limiter).total_tokens = 1
+        body = {"id_token": google_token()}
+        pending = pool.submit(shared.post, "/v1/auth/google", json=body)
+        try:
+            assert waiting.wait(2)
+            health = pool.submit(shared.get, "/health").result(timeout=2)
+            assert health.json() == {"status": "ok"}
+        finally:
+            release.set()
+        assert pending.result().status_code == 200
+
+
 def database_time(value):
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
@@ -142,6 +182,7 @@ def test_login_saves_only_hash_and_expires_in_30_days(db, google_token):
     after = utc_now()
 
     assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
     body = response.json()
     assert set(body) == {"token", "expires_at"}
     assert len(body["token"]) >= 43

@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from threading import Barrier, Event
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import anyio
 import pytest
@@ -18,15 +18,28 @@ from fastapi.testclient import TestClient
 from google.auth import crypt, jwt
 from google.auth.exceptions import TransportError
 from google.auth.transport.requests import Request
+from pydantic import ValidationError
 from sqlalchemy import event
 
 import auth
-from config import settings
+from config import Settings, settings
 from database import engine
 from main import app
 from models import LoginSession, User, utc_now
 
 client = TestClient(app)
+
+
+@pytest.mark.parametrize("value", ["", " ", " leading", "trailing\n", "two\twords"])
+def test_invalid_google_client_id(monkeypatch, value):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", value)
+    with pytest.raises(ValidationError, match="GOOGLE_CLIENT_ID"):
+        Settings(_env_file=None)
+
+
+def test_example_google_client_id(monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "contoh-client-id")
+    assert Settings(_env_file=None).google_client_id == "contoh-client-id"
 
 
 @pytest.fixture(scope="module")
@@ -348,6 +361,22 @@ def test_current_user_and_fixed_expiry(db, google_token):
     saved = db.query(LoginSession).filter_by(token_hash=token_hash).one()
     expiry = datetime.fromisoformat(session["expires_at"])
     assert database_time(saved.expires_at) == expiry
+
+
+def test_long_bearer_rejected_before_hash_or_database(db):
+    checkout = Mock()
+    event.listen(engine, "checkout", checkout)
+    try:
+        with patch("auth.hash_token", wraps=auth.hash_token) as hash_token:
+            assert_invalid_session(logout("a" * 257))
+            hash_token.assert_not_called()
+            checkout.assert_not_called()
+
+            assert_invalid_session(logout("a" * 256))
+            hash_token.assert_called_once_with("a" * 256)
+            checkout.assert_called_once()
+    finally:
+        event.remove(engine, "checkout", checkout)
 
 
 def test_bad_authorization_keeps_valid_session(db, google_token, caplog):

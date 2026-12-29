@@ -74,9 +74,10 @@ def create_session(db: Session, user: User):
 def get_session_hash(
     request: Request, credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer())
 ) -> str:
-    if len(request.headers.getlist("authorization")) != 1:
+    token = credentials.credentials
+    if len(request.headers.getlist("authorization")) != 1 or len(token) > 256:
         raise HTTPException(401, headers={"WWW-Authenticate": "Bearer"})
-    return hash_token(credentials.credentials)
+    return hash_token(token)
 
 
 def get_current_user(

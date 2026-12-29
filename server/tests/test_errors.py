@@ -71,5 +71,6 @@ def test_unexpected_error_does_not_reach_server_logs(monkeypatch, caplog):
     assert error["code"] == "server_error"
     assert error["message"]
     assert "fields" not in error
+    assert "Permintaan gagal diproses." in caplog.text
     for secret in ["fake-google-token", "fake-session-token", "private-body"]:
         assert secret not in response.text + caplog.text

@@ -1,4 +1,5 @@
 import json
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -76,6 +77,16 @@ def google_token(google_keys):
 
 def login(token, **extra):
     return client.post("/v1/auth/google", json={"id_token": token, **extra})
+
+
+def test_successful_login_does_not_log_tokens(db, google_token, caplog):
+    caplog.set_level(logging.DEBUG)
+    token = google_token()
+    response = login(token)
+
+    assert response.status_code == 200
+    assert token not in caplog.text
+    assert response.json()["token"] not in caplog.text
 
 
 def test_login_saves_only_hash_and_expires_in_30_days(db, google_token):

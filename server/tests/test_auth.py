@@ -112,7 +112,7 @@ def test_maximum_token_with_extra_fields_at_body_limit(db, google_token):
     body = json.dumps({"id_token": token, "extra": 123, "sub": "ignored"}).encode()
     response = client.post(
         "/v1/auth/google",
-        content=body.ljust(32768),
+        content=body.ljust(128 * 1024),
         headers={"Content-Type": "application/json"},
     )
     assert response.status_code == 200

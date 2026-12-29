@@ -172,6 +172,15 @@ def test_exclusions_keep_valid_amounts():
     for total in ("Total Rp18.000", "Total\nRp18.000"):
         assert read_receipt("Metode pembayaran saldo\n" + total).amount == 18000
     assert read_receipt("KOPI TIPIS\nRp18.000").amount == 18000
+    assert read_receipt("TOKO HEMATKU\nRp18.000").amount == 18000
+
+
+@pytest.mark.parametrize("text", [
+    "Kamu hemat\nRp4.000", "Limit harian\nRp5.000.000", "Promo\nRp10.000",
+])
+def test_savings_limits_and_promotions_are_not_payments(text):
+    assert read_receipt(text).amount is None
+    assert read_receipt(text + "\nTotal Rp18.000").amount == 18000
 
 
 @pytest.mark.parametrize("text, name", [

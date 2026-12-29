@@ -60,7 +60,7 @@ def parse_date(match):
 
 EXCLUDED = re.compile(
     r"\b(?:biaya|admin|fee|saldo|balance|diskon|discount|potongan|voucher|ongkir|"
-    r"cashback|poin|points?|pajak|tax|ppn|tip|tunai|cash|kembali(?:an)?|change|"
+    r"hemat|limit|promo|cashback|poin|points?|pajak|tax|ppn|tip|tunai|cash|kembali(?:an)?|change|"
     r"harga|item|no|nomor|ref(?:erence)?|referensi|id|transaction id|telepon|telp|"
     r"phone|hp|card|kartu|nmid|mid|merchant (?:id|number|no)|kasir|cashier)\b",
     re.I,

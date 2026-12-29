@@ -188,8 +188,15 @@ def test_reject_invalid_claims(google_token, claims, caplog):
 
 @pytest.mark.parametrize(
     "token",
-    ["x", "fake-google-token", "bad.token.xyz", "x" * 10000],
-    ids=["minimum", "fake", "malformed", "maximum"],
+    [
+        "x",
+        "fake-google-token",
+        "bad.token.xyz",
+        "bm90LWpzb24.e30.AAAA",
+        "_w.e30.AAAA",
+        "x" * 10000,
+    ],
+    ids=["minimum", "fake", "malformed", "invalid-json", "invalid-utf8", "maximum"],
 )
 def test_malformed_token_with_valid_length(token, caplog):
     response = login(token)
@@ -209,6 +216,17 @@ def test_google_unreachable(monkeypatch, google_token, caplog):
     assert response.status_code == 500
     assert response.json()["error"]["code"] == "server_error"
     assert token not in response.text + caplog.text
+
+
+@pytest.mark.parametrize("data", [b"not JSON", b"\xff"])
+def test_unreadable_google_certificates(monkeypatch, google_token, data):
+    def unreadable(*args, **kwargs):
+        return SimpleNamespace(status=200, data=data)
+
+    monkeypatch.setattr(Request, "__call__", unreadable)
+    response = login(google_token())
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "server_error"
 
 
 def logout(token):

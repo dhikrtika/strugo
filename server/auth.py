@@ -3,6 +3,7 @@ import secrets
 from datetime import timedelta
 from functools import partial
 from hashlib import sha256
+from json import JSONDecodeError
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -27,7 +28,8 @@ def verify_google_token(token: str) -> str:
         claims = id_token.verify_oauth2_token(
             token, partial(GoogleRequest(), timeout=5), audience=settings.google_client_id
         )
-    except TransportError:
+    # google-auth wraps malformed tokens but lets certificate decoding errors through.
+    except (TransportError, JSONDecodeError, UnicodeDecodeError):
         raise HTTPException(500) from None
     except (GoogleAuthError, ValueError, KeyError, TypeError):
         raise HTTPException(401, "google_login_failed") from None

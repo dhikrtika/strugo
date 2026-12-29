@@ -1,7 +1,7 @@
 import json
 import logging
 import secrets
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from threading import Barrier, Event
@@ -43,8 +43,7 @@ def test_example_google_client_id(monkeypatch):
     assert Settings(_env_file=None).google_client_id == "contoh-client-id"
 
 
-@pytest.fixture(scope="module")
-def google_keys():
+def make_google_keys(key_id):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "test")])
     now = utc_now()
@@ -59,7 +58,12 @@ def google_keys():
         .sign(key, hashes.SHA256())
     )
     pem = cert.public_bytes(serialization.Encoding.PEM).decode()
-    return crypt.RSASigner(key, "test-key"), {"test-key": pem}
+    return crypt.RSASigner(key, key_id), {key_id: pem}
+
+
+@pytest.fixture(scope="module")
+def google_keys():
+    return make_google_keys("test-key")
 
 
 @pytest.fixture(autouse=True)
@@ -82,7 +86,7 @@ def fake_download(monkeypatch, google_keys):
 def google_token(google_keys):
     signer, _ = google_keys
 
-    def sign(key_id=None, **claims):
+    def sign(key_id=None, signer=signer, **claims):
         now = int(utc_now().timestamp())
         payload = {
             "iss": "https://accounts.google.com",
@@ -300,11 +304,13 @@ def test_refresh_for_new_key_only_once_per_minute(
 ):
     _, certs = google_keys
     assert login(google_token()).status_code == 200
-    rotated = {**certs, "new-key": certs["test-key"]}
+    signer, new_certs = make_google_keys("new-key")
+    rotated = {**certs, **new_certs}
     fake_download.return_value = SimpleNamespace(
         status=200, data=json.dumps(rotated).encode(), headers={}
     )
-    assert login(google_token(key_id="new-key")).status_code == 200
+    assert login(google_token(signer=signer)).status_code == 200
+    assert_login_failed(login(google_token(key_id="new-key")))
     for key in ["junk-1", "junk-2"]:
         assert_login_failed(login(google_token(key_id=key)))
     assert fake_download.call_count == 2
@@ -313,12 +319,120 @@ def test_refresh_for_new_key_only_once_per_minute(
     assert fake_download.call_count == 3
 
 
-@pytest.mark.parametrize("status, data", [(503, b"{}"), (200, b"invalid")])
-def test_failed_download_is_retried(db, google_token, fake_download, status, data):
+def test_refresh_does_not_block_cached_logins(db, google_token, fake_download):
+    known = google_token()
+    assert login(known).status_code == 200
+    started = Event()
+    release = Event()
+
+    def slow_refresh():
+        started.set()
+        assert release.wait(3)
+        raise TransportError("offline")
+
+    fake_download.side_effect = slow_refresh
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        refresh = pool.submit(login, google_token(key_id="unknown"))
+        try:
+            assert started.wait(1)
+            good = pool.submit(login, known)
+            junk = pool.submit(login, google_token(key_id="another"))
+            assert good.result(timeout=1).status_code == 200
+            assert_login_failed(junk.result(timeout=1))
+        finally:
+            release.set()
+        assert_login_failed(refresh.result(timeout=1))
+    assert fake_download.call_count == 2
+
+
+@patch("google_certs.monotonic", return_value=100)
+def test_failed_refresh_keeps_original_expiry(clock, db, google_token, fake_download):
+    fake_download.return_value.headers["Cache-Control"] = "max-age=10"
+    known = google_token()
+    assert login(known).status_code == 200
+    fake_download.side_effect = TransportError("offline")
+    clock.return_value = 109
+    assert_login_failed(login(google_token(key_id="unknown")))
+    assert login(known).status_code == 200
+    assert_login_failed(login(google_token(key_id="other")))
+    assert fake_download.call_count == 2
+    clock.return_value = 110
+    assert login(known).status_code == 500
+    assert fake_download.call_count == 3
+
+
+@patch("google_certs.monotonic", return_value=100)
+def test_expired_during_refresh_is_not_used(clock, db, google_token, fake_download):
+    fake_download.return_value.headers["Cache-Control"] = "max-age=1"
+    known = google_token()
+    assert login(known).status_code == 200
+
+    def offline():
+        clock.return_value = 102
+        raise TransportError("offline")
+
+    fake_download.side_effect = offline
+    assert login(google_token(key_id="unknown")).status_code == 500
+    clock.return_value = 106
+    assert login(known).status_code == 500
+    assert fake_download.call_count == 2
+    clock.return_value = 107
+    fake_download.side_effect = None
+    assert login(known).status_code == 200
+    assert fake_download.call_count == 3
+
+
+def test_ten_logins_share_one_failed_download(google_token, fake_download, monkeypatch):
+    ready = Barrier(10, timeout=3)
+    started = Event()
+    release = Event()
+    get = auth.certificates.get
+    failures = Mock()
+
+    def simultaneous_get(*args, **kwargs):
+        ready.wait()
+        try:
+            return get(*args, **kwargs)
+        except TransportError:
+            failures()
+            raise
+
+    def slow_failure():
+        started.set()
+        assert release.wait(3)
+        raise TransportError("offline")
+
+    monkeypatch.setattr(auth.certificates, "get", simultaneous_get)
+    fake_download.side_effect = slow_failure
+    tokens = [google_token(key_id=f"junk-{i}") for i in range(10)]
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        logins = [pool.submit(login, token) for token in tokens]
+        try:
+            assert started.wait(2)
+            assert not wait(logins, timeout=0.1).done
+        finally:
+            release.set()
+        assert not wait(logins, timeout=1).not_done
+    fake_download.assert_called_once()
+    assert failures.call_count == 10
+    for pending in logins:
+        response = pending.result()
+        assert response.status_code == 500
+        assert response.json()["error"]["code"] == "server_error"
+
+
+@pytest.mark.parametrize("status", [503, 200])
+@patch("google_certs.monotonic", return_value=100)
+def test_failed_download_is_retried(clock, db, google_token, fake_download, status):
+    data = fake_download.return_value.data if status == 503 else b"invalid"
     bad = SimpleNamespace(status=status, data=data, headers={})
     fake_download.side_effect = [bad, fake_download.return_value]
     token = google_token()
     assert login(token).status_code == 500
+    clock.return_value = 104.99
+    assert login(token).status_code == 500
+    fake_download.assert_called_once()
+    clock.return_value = 105
     assert login(token).status_code == 200
     assert fake_download.call_count == 2
 

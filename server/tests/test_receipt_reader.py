@@ -151,3 +151,50 @@ def test_shop_name_in_value_column():
 
 def test_ignore_item_without_hiding_next_amount():
     assert read_receipt("2x Roti Rp500\nRp1000").amount == 1000
+
+
+@pytest.mark.parametrize("label", [
+    "Sisa saldo", "Saldo kamu", "Potongan diskon", "Voucher", "Uang kembali",
+    "Uang tunai", "Biaya layanan", "Ongkir", "Service fee", "Your balance",
+    "Bonus cashback", "Jumlah poin", "Nilai pajak", "Tambahan tip", "Kode referensi",
+    "Detail kartu", "Kode NMID", "Harga item", "Sisa saldo 2", "Biaya ongkir", "Info waktu", "Info tanggal",
+])
+def test_excluded_words_anywhere(label):
+    for separator in (" ", "\n"):
+        text = f"{label}{separator}Rp90.000\nSukses"
+        assert read_receipt(text).amount is None
+        assert read_receipt("Rp18.000\n" + text).amount == 18000
+
+
+def test_exclusions_keep_valid_amounts():
+    text = "Rp 18.000\nPembayaran Berhasil\nKOPI UJI\nSaldo kamu Rp 150.000"
+    assert read_receipt(text).amount == 18000
+    for total in ("Total Rp18.000", "Total\nRp18.000"):
+        assert read_receipt("Metode pembayaran saldo\n" + total).amount == 18000
+    assert read_receipt("KOPI TIPIS\nRp18.000").amount == 18000
+
+
+@pytest.mark.parametrize("text, name", [
+    ("TOKO UJI", "TOKO UJI"), ("TOKO BUKU CONTOH", "TOKO BUKU CONTOH"),
+    ("Toko: UJI", "UJI"), ("Toko : UJI", "UJI"), ("Toko\nUJI", "UJI"),
+    ("WARUNG BAYAR SEIKHLASNYA", "WARUNG BAYAR SEIKHLASNYA"),
+    ("Bayar\nRp30.000\nMetode Pembayaran\nSaldo Uji\nWARUNG X", "WARUNG X"),
+])
+def test_shop_names(text, name):
+    assert read_receipt(text).merchant == name
+
+
+@pytest.mark.parametrize("action", [
+    "Bayar", "Dibayar", "Detail", "Rincian", "Metode", "Sumber dana", "Sisa saldo",
+    "Selesai", "Bagikan", "Kembali", "Unduh", "Simpan", "Lanjutkan",
+])
+def test_action_is_not_a_merchant(action):
+    assert read_receipt(action).merchant is None
+
+
+def test_reference_value_is_not_a_shop():
+    assert read_receipt("No Ref\nABCXYZ").merchant is None
+
+
+def test_exclusions_after_currency():
+    assert read_receipt("Rp18.000\nRp90.000 sisa saldo").amount == 18000

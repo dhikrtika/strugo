@@ -58,15 +58,20 @@ def parse_date(match):
         return None
 
 
+EXCLUDED = re.compile(
+    r"\b(?:biaya|admin|fee|saldo|balance|diskon|discount|potongan|voucher|ongkir|"
+    r"cashback|poin|points?|pajak|tax|ppn|tip|tunai|cash|kembali(?:an)?|change|"
+    r"harga|item|no|nomor|ref(?:erence)?|referensi|id|transaction id|telepon|telp|"
+    r"phone|hp|card|kartu|nmid|mid|merchant (?:id|number|no)|kasir|cashier)\b",
+    re.I,
+)
 LABEL = re.compile(
-    r"(?:(?P<ignore>(?:total )?(?:biaya|admin|fee|saldo|balance|diskon|discount|cashback|"
-    r"poin|points?|pajak|tax|ppn|tip|tunai|cash|kembali(?:an)?|change|harga|item)|"
-    r"no\.?|nomor|ref(?:erence)?|referensi|id|transaction id|telepon|telp|phone|"
-    r"hp|card|kartu|nmid|mid|merchant (?:id|number|no\.?)|kasir|cashier)|"
+    rf"(?:(?P<ignore>(?:(?:total|jumlah|nominal) )?{EXCLUDED.pattern}\.?)|"
     r"(?P<total>grand total|total(?: pembayaran| bayar| paid| payment| amount)?)|"
     r"(?P<nominal>nominal(?: pembayaran)?|jumlah(?: pembayaran)?|amount)|"
     r"(?P<subtotal>sub ?total)|"
-    r"(?P<merchant>(?:nama )?(?:merchant|toko|penerima)|dibayar ke|kepada|payee|paid to)|"
+    r"(?P<merchant>nama toko|toko(?=$| *[:=])|(?:nama )?(?:merchant|penerima)|"
+    r"dibayar ke|kepada|payee|paid to)|"
     r"(?P<date>tanggal(?: transaksi)?|waktu|date|time))(?=$|[ :=])",
     re.I,
 )
@@ -75,13 +80,17 @@ STATUS = re.compile(
     r"qris|pembayaran|transaksi|berhasil|sukses|gagal|bukti|struk|payment|"
     r"successful|success|receipt|terima kasih|transfer|wib|wita|wit)\b", re.I,
 )
+ACTION = re.compile(
+    r"(?:bayar|dibayar|detail|rincian|metode|sumber dana|sisa saldo|selesai|"
+    r"bagikan|unduh|simpan|lanjutkan) *:?", re.I,
+)
 CURRENCY = re.compile(r"(?:[-−] *)?(?:rp|idr)(?![a-z])", re.I)
 
 
 def merchant_name(value):
     if STATUS.search(value) or DATE.search(value) or CURRENCY.search(value):
         return None
-    if LABEL.fullmatch(value) or re.fullmatch(r"(?:rp)+", value, re.I):
+    if ACTION.fullmatch(value) or LABEL.fullmatch(value) or re.fullmatch(r"(?:rp)+", value, re.I):
         return None
     if any(c.isalpha() or ord(c) >= 0x1F000 for c in value):
         return value[:100].rstrip()
@@ -97,19 +106,25 @@ def read_receipt(text: str) -> Receipt:
     merchants, names, dates = set(), set(), set()
     pending = deque()
     reading_values = False
+    excluded = False
     for raw in text.splitlines():
         line = " ".join(raw.split())
         line = re.sub(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", "", line).strip()
         if not line:
             continue
 
+        previous_excluded = excluded
+        excluded = bool(EXCLUDED.search(line) or
+                        re.search(r"\b(tanggal|waktu|date|time)\b", line, re.I))
+
         # OCR sometimes lists a column of labels before the column of values.
         label = LABEL.match(line)
-        if pending and pending[0] == "merchant" and line.lower().startswith("toko "):
-            label = None
         if label:
             field = label.lastgroup
             value = line[label.end():].lstrip(" :=")
+            # A payment method like "Saldo Uji" may precede the shop name.
+            if not pending and line.lower().startswith("saldo ") and value:
+                continue
             if not value or (field == "ignore" and not re.search(r"\d", value)):
                 pending.append(field)
                 continue
@@ -130,7 +145,8 @@ def read_receipt(text: str) -> Receipt:
         if field in ("total", "nominal", "subtotal"):
             amounts[field].add(parse_amount(value))
         elif field == "plain" and CURRENCY.match(value):
-            amounts[field].add(parse_amount(value))
+            if not (previous_excluded or excluded):
+                amounts[field].add(parse_amount(value))
         elif field == "merchant":
             merchants.add(merchant_name(value))
         elif match := DATE.search(value):

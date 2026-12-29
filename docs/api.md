@@ -16,38 +16,38 @@ Status: disepakati berdua pada 28 Desember 2026 ([issue #1](https://github.com/d
 |---|---|
 | `POST /v1/auth/google` | Login |
 | `DELETE /v1/auth/session` | Keluar |
-| `POST /v1/struk` | Kirim teks struk |
-| `GET /v1/pengeluaran?bulan=YYYY-MM` | Daftar pengeluaran |
-| `POST /v1/pengeluaran` | Tambah manual |
-| `PATCH /v1/pengeluaran/{id}` | Edit |
-| `DELETE /v1/pengeluaran/{id}` | Hapus |
-| `PUT /v1/budget/{bulan}` | Isi atau ubah budget |
-| `GET /v1/ringkasan?bulan=YYYY-MM` | Budget, total, dan sisa |
+| `POST /v1/receipts` | Kirim teks struk |
+| `GET /v1/expenses?month=YYYY-MM` | Daftar pengeluaran |
+| `POST /v1/expenses` | Tambah manual |
+| `PATCH /v1/expenses/{id}` | Edit |
+| `DELETE /v1/expenses/{id}` | Hapus |
+| `PUT /v1/budgets/{month}` | Isi atau ubah budget |
+| `GET /v1/summary?month=YYYY-MM` | Budget, total, dan sisa |
 
 ### Arti kolom
 
 | Kolom | Aturan |
 |---|---|
-| `nominal` | Rupiah bulat, angka JSON dari 1 sampai 1000000000. Tulis `25000`, bukan `"25.000"`, `"25000"`, atau `25000.5`. |
+| `amount` | Rupiah bulat, angka JSON dari 1 sampai 1000000000. Tulis `25000`, bukan `"25.000"`, `"25000"`, atau `25000.5`. |
 | `merchant` | Nama toko, 1 sampai 100 karakter setelah spasi di awal dan akhir dibuang. `null` jika tidak terbaca dari struk. |
-| `tanggal` | Tanggal transaksi di tempat pengguna, `YYYY-MM-DD`. Tanpa jam dan zona waktu, karena Indonesia punya tiga zona waktu. |
-| `bulan` | `YYYY-MM`. Bulan sebuah pengeluaran diambil dari `tanggal`, bukan dari `dibuat_pada`. |
-| `tanggal_hari_ini` | Tanggal hari ini menurut HP, `YYYY-MM-DD`. Server tidak menebak tanggal pengguna. |
+| `spent_on` | Tanggal transaksi di tempat pengguna, `YYYY-MM-DD`. Tanpa jam dan zona waktu, karena Indonesia punya tiga zona waktu. |
+| `month` | `YYYY-MM`. Bulan sebuah pengeluaran diambil dari `spent_on`, bukan dari `created_at`. |
+| `today` | Tanggal hari ini menurut HP, `YYYY-MM-DD`. Server tidak menebak tanggal pengguna. |
 | `id` | UUID pengeluaran, dibuat server. |
-| `sumber` | `"struk"` atau `"manual"`, diisi server sesuai alamat yang dipakai. |
-| `dibuat_pada` | Waktu data disimpan, dalam UTC. Contoh: `2026-12-28T05:15:30Z`. |
-| `id_permintaan` | UUID yang dibuat app, satu untuk setiap penyimpanan. |
+| `source` | `"receipt"` atau `"manual"`, diisi server sesuai alamat yang dipakai. |
+| `created_at` | Waktu data disimpan, dalam UTC. Contoh: `2026-12-28T05:15:30Z`. |
+| `request_id` | UUID yang dibuat app, satu untuk setiap penyimpanan. |
 
-Server perlu memakai mode ketat (strict) untuk `nominal`. Tanpa itu, Pydantic mengubah teks `"25000"` menjadi angka.
+Server perlu memakai mode ketat (strict) untuk `amount`. Tanpa itu, Pydantic mengubah teks `"25000"` menjadi angka.
 
 ### Tombol ditekan dua kali atau koneksi putus
 
-`POST /v1/struk` dan `POST /v1/pengeluaran` memakai `id_permintaan`.
+`POST /v1/receipts` dan `POST /v1/expenses` memakai `request_id`.
 
 - App membuat UUID baru saat mulai menyimpan, lalu memakai UUID yang sama setiap kali mencoba lagi.
-- Jika `id_permintaan` sudah pernah berhasil untuk pengguna itu, server membalas 201 dengan pengeluaran yang dulu disimpan. Tidak ada data baru, walau isi kirimannya berbeda.
+- Jika `request_id` sudah pernah berhasil untuk pengguna itu, server membalas 201 dengan pengeluaran yang dulu disimpan. Tidak ada data baru, walau isi kirimannya berbeda.
 - Kiriman yang gagal (misalnya 409 atau 422) tidak menyimpan apa pun, jadi UUID-nya boleh dipakai lagi.
-- Pasangan pengguna dan `id_permintaan` harus unik di database, supaya dua kiriman bersamaan tetap aman. Jika kiriman kedua ditolak database karena aturan unik ini, server membalas 201 dengan pengeluaran yang sudah tersimpan, bukan 500.
+- Pasangan pengguna dan `request_id` harus unik di database, supaya dua kiriman bersamaan tetap aman. Jika kiriman kedua ditolak database karena aturan unik ini, server membalas 201 dengan pengeluaran yang sudah tersimpan, bukan 500.
 - App menampilkan data dari balasan, bukan dari form.
 
 ## Login
@@ -60,14 +60,14 @@ App mengirim token ID dari Google. Alamat ini tidak butuh `Authorization`.
 {"id_token": "contoh-token-id-google"}
 ```
 
-`id_token`: 1 sampai 10000 karakter. Jika kosong atau tidak dikirim, balasannya 422 `isian_tidak_valid`.
+`id_token`: 1 sampai 10000 karakter. Jika kosong atau tidak dikirim, balasannya 422 `validation_error`.
 
 Server memeriksa token itu: tanda tangan Google, tujuannya memang Strugo, dan belum kedaluwarsa. Pengguna dikenali dari `sub` di token, bukan dari email. Login pertama membuat pengguna baru.
 
 Balasan 200:
 
 ```json
-{"token": "contoh-token-sesi-acak", "kedaluwarsa_pada": "2027-01-27T05:00:00Z"}
+{"token": "contoh-token-sesi-acak", "expires_at": "2027-01-27T05:00:00Z"}
 ```
 
 `token` adalah token acak buatan server, bukan token Google. Masa berlakunya 30 hari sejak login dan tidak diperpanjang otomatis. App menyimpannya di penyimpanan aman HP.
@@ -86,188 +86,188 @@ Kiriman tanpa isi, hanya alamat di atas dan header `Authorization`. Balasan 204,
 
 ## Kirim teks struk
 
-### `POST /v1/struk`
+### `POST /v1/receipts`
 
 ```json
 {
-  "id_permintaan": "7d0f3c52-9a41-4e0b-8c36-2b1f5e7a9d10",
-  "teks": "PEMBAYARAN QRIS BERHASIL\nWARUNG BU SARI\n28 Des 2026 12:14 WIB\nTotal Rp25.000\nBiaya admin Rp0\nNo. Ref 000000123456",
-  "tanggal_hari_ini": "2026-12-28",
-  "simpan_walau_mirip": false
+  "request_id": "7d0f3c52-9a41-4e0b-8c36-2b1f5e7a9d10",
+  "text": "PEMBAYARAN QRIS BERHASIL\nWARUNG BU SARI\n28 Des 2026 12:14 WIB\nTotal Rp25.000\nBiaya admin Rp0\nNo. Ref 000000123456",
+  "today": "2026-12-28",
+  "allow_duplicate": false
 }
 ```
 
-- `teks`: 1 sampai 10000 karakter. Teks yang hanya berisi spasi dianggap kosong.
-- `simpan_walau_mirip`: boleh tidak dikirim. Nilai awalnya `false`.
+- `text`: 1 sampai 10000 karakter. Teks yang hanya berisi spasi dianggap kosong.
+- `allow_duplicate`: boleh tidak dikirim. Nilai awalnya `false`.
 
 Balasan 201, pengeluaran sudah tersimpan:
 
 ```json
-{"id": "3f8a1b6e-5c27-4d93-a1f4-6e0b9c2d7a51", "nominal": 25000, "merchant": "WARUNG BU SARI",
- "tanggal": "2026-12-28", "sumber": "struk", "dibuat_pada": "2026-12-28T05:15:30Z"}
+{"id": "3f8a1b6e-5c27-4d93-a1f4-6e0b9c2d7a51", "amount": 25000, "merchant": "WARUNG BU SARI",
+ "spent_on": "2026-12-28", "source": "receipt", "created_at": "2026-12-28T05:15:30Z"}
 ```
 
 Urutan kerja server setelah login dan isian diperiksa:
 
-1. Jika `id_permintaan` sudah pernah berhasil, balas dengan pengeluaran yang dulu.
+1. Jika `request_id` sudah pernah berhasil, balas dengan pengeluaran yang dulu.
 2. Ambil nominal, merchant, dan tanggal, lalu buang teksnya. Biaya admin dan nomor referensi bukan nominal.
-3. Jika nominal tidak terbaca, atau terbaca tetapi di luar batas 1 sampai 1000000000, balas 422 `nominal_tidak_terbaca`. Tidak ada yang disimpan.
-4. Jika merchant tidak terbaca, isi `null`. Jika lebih dari 100 karakter, potong. Jika tanggal tidak terbaca, pakai `tanggal_hari_ini`.
-5. Periksa kemungkinan dobel, lalu simpan. Jika `simpan_walau_mirip` bernilai `true`, lewati pemeriksaan dobel dan langsung simpan.
+3. Jika nominal tidak terbaca, atau terbaca tetapi di luar batas 1 sampai 1000000000, balas 422 `amount_not_found`. Tidak ada yang disimpan.
+4. Jika merchant tidak terbaca, isi `null`. Jika lebih dari 100 karakter, potong. Jika tanggal tidak terbaca, pakai `today`.
+5. Periksa kemungkinan dobel, lalu simpan. Jika `allow_duplicate` bernilai `true`, lewati pemeriksaan dobel dan langsung simpan.
 
-Balasan 422 saat nominal tidak terbaca. App membuka form isian, lalu menyimpannya lewat `POST /v1/pengeluaran` dengan `id_permintaan` baru:
+Balasan 422 saat nominal tidak terbaca. App membuka form isian, lalu menyimpannya lewat `POST /v1/expenses` dengan `request_id` baru:
 
 ```json
-{"error": {"kode": "nominal_tidak_terbaca", "pesan": "Nominal tidak terbaca. Isi sendiri, ya."}}
+{"error": {"code": "amount_not_found", "message": "Nominal tidak terbaca. Isi sendiri, ya."}}
 ```
 
 ### Struk yang sama dikirim dua kali
 
-Server mencari pengeluaran milik pengguna yang `nominal`, `merchant`, dan `tanggal`-nya sama persis, termasuk yang diisi manual. `null` dianggap sama dengan `null`. Jika ada, tidak ada yang disimpan dan balasannya 409. Kolom `pengeluaran` berisi data yang sudah ada. Jika ada beberapa, pilih yang terakhir dibuat.
+Server mencari pengeluaran milik pengguna yang `amount`, `merchant`, dan `spent_on`-nya sama persis, termasuk yang diisi manual. `null` dianggap sama dengan `null`. Jika ada, tidak ada yang disimpan dan balasannya 409. Kolom `expense` berisi data yang sudah ada. Jika ada beberapa, pilih yang terakhir dibuat.
 
 ```json
 {
-  "error": {"kode": "mungkin_dobel", "pesan": "Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?"},
-  "pengeluaran": {"id": "3f8a1b6e-5c27-4d93-a1f4-6e0b9c2d7a51", "nominal": 25000, "merchant": "WARUNG BU SARI",
- "tanggal": "2026-12-28", "sumber": "struk", "dibuat_pada": "2026-12-28T05:15:30Z"}
+  "error": {"code": "possible_duplicate", "message": "Pengeluaran ini sepertinya sudah tercatat. Tetap simpan?"},
+  "expense": {"id": "3f8a1b6e-5c27-4d93-a1f4-6e0b9c2d7a51", "amount": 25000, "merchant": "WARUNG BU SARI",
+ "spent_on": "2026-12-28", "source": "receipt", "created_at": "2026-12-28T05:15:30Z"}
 }
 ```
 
 App bertanya ke pengguna, karena dua pembelian yang sama dalam sehari bisa saja benar.
 
 - Pengguna memilih tidak: selesai, tidak perlu mengirim apa pun.
-- Pengguna memilih simpan: kirim ulang isi yang sama dengan `simpan_walau_mirip` bernilai `true`. Balasannya 201.
+- Pengguna memilih simpan: kirim ulang isi yang sama dengan `allow_duplicate` bernilai `true`. Balasannya 201.
 
 Tambah manual dan edit tidak memakai pemeriksaan ini.
 
 ## Pengeluaran
 
-### `GET /v1/pengeluaran?bulan=2026-12`
+### `GET /v1/expenses?month=2026-12`
 
-Kiriman tanpa isi, hanya alamat di atas dan header `Authorization`. `bulan` wajib. Urutannya dari `tanggal` terbaru. Jika tanggalnya sama, yang terakhir dibuat ada di atas. Semua data bulan itu dikirim sekaligus.
+Kiriman tanpa isi, hanya alamat di atas dan header `Authorization`. `month` wajib. Urutannya dari `spent_on` terbaru. Jika tanggalnya sama, yang terakhir dibuat ada di atas. Semua data bulan itu dikirim sekaligus.
 
 Balasan 200, setelah contoh tambah dan edit di bawah:
 
 ```json
 {
-  "pengeluaran": [
-    {"id": "b2c94e07-1d5a-4f68-9e3b-8a7d0c6f1e24", "nominal": 18000, "merchant": "Fotokopi Kampus", "tanggal": "2026-12-28", "sumber": "manual", "dibuat_pada": "2026-12-28T06:02:10Z"},
-    {"id": "3f8a1b6e-5c27-4d93-a1f4-6e0b9c2d7a51", "nominal": 25000, "merchant": "WARUNG BU SARI", "tanggal": "2026-12-28", "sumber": "struk", "dibuat_pada": "2026-12-28T05:15:30Z"},
-    {"id": "e61d7f30-84b2-4c1e-b7a9-05f3d2c8961b", "nominal": 325000, "merchant": "TOKO BUKU CONTOH", "tanggal": "2026-12-05", "sumber": "struk", "dibuat_pada": "2026-12-05T09:40:00Z"},
-    {"id": "9a05c8d4-6f1b-4a72-8d5e-c3b7e2f0146a", "nominal": 32000, "merchant": null, "tanggal": "2026-12-03", "sumber": "struk", "dibuat_pada": "2026-12-03T11:20:45Z"}
+  "expenses": [
+    {"id": "b2c94e07-1d5a-4f68-9e3b-8a7d0c6f1e24", "amount": 18000, "merchant": "Fotokopi Kampus", "spent_on": "2026-12-28", "source": "manual", "created_at": "2026-12-28T06:02:10Z"},
+    {"id": "3f8a1b6e-5c27-4d93-a1f4-6e0b9c2d7a51", "amount": 25000, "merchant": "WARUNG BU SARI", "spent_on": "2026-12-28", "source": "receipt", "created_at": "2026-12-28T05:15:30Z"},
+    {"id": "e61d7f30-84b2-4c1e-b7a9-05f3d2c8961b", "amount": 325000, "merchant": "TOKO BUKU CONTOH", "spent_on": "2026-12-05", "source": "receipt", "created_at": "2026-12-05T09:40:00Z"},
+    {"id": "9a05c8d4-6f1b-4a72-8d5e-c3b7e2f0146a", "amount": 32000, "merchant": null, "spent_on": "2026-12-03", "source": "receipt", "created_at": "2026-12-03T11:20:45Z"}
   ]
 }
 ```
 
-Jika belum ada data, balasannya tetap 200 dengan `{"pengeluaran": []}`.
+Jika belum ada data, balasannya tetap 200 dengan `{"expenses": []}`.
 
-### `POST /v1/pengeluaran`
+### `POST /v1/expenses`
 
 Untuk bayar tunai atau struk yang tidak terbaca. `merchant` wajib dan tidak boleh `null`.
 
 ```json
-{"id_permintaan": "c48e2a19-73d6-4b05-9f8c-1e6a0d5b3f72",
- "nominal": 15000, "merchant": "Fotokopi Kampus", "tanggal": "2026-12-28"}
+{"request_id": "c48e2a19-73d6-4b05-9f8c-1e6a0d5b3f72",
+ "amount": 15000, "merchant": "Fotokopi Kampus", "spent_on": "2026-12-28"}
 ```
 
 Balasan 201:
 
 ```json
-{"id": "b2c94e07-1d5a-4f68-9e3b-8a7d0c6f1e24", "nominal": 15000, "merchant": "Fotokopi Kampus",
- "tanggal": "2026-12-28", "sumber": "manual", "dibuat_pada": "2026-12-28T06:02:10Z"}
+{"id": "b2c94e07-1d5a-4f68-9e3b-8a7d0c6f1e24", "amount": 15000, "merchant": "Fotokopi Kampus",
+ "spent_on": "2026-12-28", "source": "manual", "created_at": "2026-12-28T06:02:10Z"}
 ```
 
-### `PATCH /v1/pengeluaran/{id}`
+### `PATCH /v1/expenses/{id}`
 
-Contoh: `PATCH /v1/pengeluaran/b2c94e07-1d5a-4f68-9e3b-8a7d0c6f1e24`. Kirim hanya kolom yang berubah: `nominal`, `merchant`, atau `tanggal`. Nilai `null` ditolak. Kolom yang tidak dikirim tetap seperti semula.
+Contoh: `PATCH /v1/expenses/b2c94e07-1d5a-4f68-9e3b-8a7d0c6f1e24`. Kirim hanya kolom yang berubah: `amount`, `merchant`, atau `spent_on`. Nilai `null` ditolak. Kolom yang tidak dikirim tetap seperti semula.
 
-- Minimal satu dari tiga kolom itu wajib dikirim. Jika tidak ada, balasannya 422 `isian_tidak_valid`.
-- Jika `id` di alamat bukan UUID yang benar, balasannya 404 `tidak_ditemukan`.
+- Minimal satu dari tiga kolom itu wajib dikirim. Jika tidak ada, balasannya 422 `validation_error`.
+- Jika `id` di alamat bukan UUID yang benar, balasannya 404 `not_found`.
 
 ```json
-{"nominal": 18000}
+{"amount": 18000}
 ```
 
 Balasan 200, pengeluaran lengkap setelah diedit:
 
 ```json
-{"id": "b2c94e07-1d5a-4f68-9e3b-8a7d0c6f1e24", "nominal": 18000, "merchant": "Fotokopi Kampus",
- "tanggal": "2026-12-28", "sumber": "manual", "dibuat_pada": "2026-12-28T06:02:10Z"}
+{"id": "b2c94e07-1d5a-4f68-9e3b-8a7d0c6f1e24", "amount": 18000, "merchant": "Fotokopi Kampus",
+ "spent_on": "2026-12-28", "source": "manual", "created_at": "2026-12-28T06:02:10Z"}
 ```
 
-### `DELETE /v1/pengeluaran/{id}`
+### `DELETE /v1/expenses/{id}`
 
-Contoh: `DELETE /v1/pengeluaran/5e7c1d92-0b3f-4a68-8f21-d4a90b6c3e17`. Kiriman tanpa isi, hanya alamat di atas dan header `Authorization`. Balasan 204, tanpa isi.
+Contoh: `DELETE /v1/expenses/5e7c1d92-0b3f-4a68-8f21-d4a90b6c3e17`. Kiriman tanpa isi, hanya alamat di atas dan header `Authorization`. Balasan 204, tanpa isi.
 
 - App bertanya dulu ke pengguna sebelum mengirim permintaan ini.
 - Server hanya menghapus pengeluaran milik pengguna itu. Data terhapus permanen dan tidak bisa dikembalikan.
-- Jika `id` tidak ditemukan, milik orang lain, atau bukan UUID yang benar, balasannya 404 `tidak_ditemukan`. Tidak ada yang terhapus.
+- Jika `id` tidak ditemukan, milik orang lain, atau bukan UUID yang benar, balasannya 404 `not_found`. Tidak ada yang terhapus.
 - Jika koneksi putus, app boleh mengirim ulang. Jika balasan kiriman ulang itu 404, app menganggap datanya sudah terhapus.
-- `total` dan `sisa` tidak lagi menghitung pengeluaran yang dihapus. App memuat ulang daftar dan ringkasan.
-- `id_permintaan` milik pengeluaran itu ikut terhapus, jadi app tidak boleh mengirim ulang permintaan simpan yang lama.
+- `total` dan `remaining` tidak lagi menghitung pengeluaran yang dihapus. App memuat ulang daftar dan ringkasan.
+- `request_id` milik pengeluaran itu ikut terhapus, jadi app tidak boleh mengirim ulang permintaan simpan yang lama.
 
 ## Budget, total, dan sisa
 
-### `PUT /v1/budget/{bulan}`
+### `PUT /v1/budgets/{month}`
 
-Contoh: `PUT /v1/budget/2026-12`. Aturan `nominal` sama seperti di atas.
+Contoh: `PUT /v1/budgets/2026-12`. Aturan `amount` sama seperti di atas.
 
 ```json
-{"nominal": 1500000}
+{"amount": 1500000}
 ```
 
 Balasan 200, baik untuk budget baru maupun yang diubah:
 
 ```json
-{"bulan": "2026-12", "nominal": 1500000}
+{"month": "2026-12", "amount": 1500000}
 ```
 
-### `GET /v1/ringkasan?bulan=2026-12`
+### `GET /v1/summary?month=2026-12`
 
-Kiriman tanpa isi, hanya alamat di atas dan header `Authorization`. `bulan` wajib. App mengirim bulan menurut tanggal di HP, jadi hitungan mulai lagi tanggal 1 waktu setempat.
+Kiriman tanpa isi, hanya alamat di atas dan header `Authorization`. `month` wajib. App mengirim bulan menurut tanggal di HP, jadi hitungan mulai lagi tanggal 1 waktu setempat.
 
 Balasan 200:
 
 ```json
-{"bulan": "2026-12", "budget": 1500000, "total": 400000, "sisa": 1100000}
+{"month": "2026-12", "budget": 1500000, "total": 400000, "remaining": 1100000}
 ```
 
 - `total` adalah jumlah semua pengeluaran bulan itu, atau 0 jika belum ada. `total` boleh lebih dari 1000000000.
-- `sisa` adalah `budget` dikurangi `total`. Nilainya boleh minus.
+- `remaining` adalah `budget` dikurangi `total`. Nilainya boleh minus.
 - Jika bulan itu tidak punya budget sendiri, pakai budget dari bulan terdekat sebelumnya.
-- Jika bulan itu dan semua bulan sebelumnya tidak punya budget, `budget` dan `sisa` bernilai `null`:
+- Jika bulan itu dan semua bulan sebelumnya tidak punya budget, `budget` dan `remaining` bernilai `null`:
 
 ```json
-{"bulan": "2026-11", "budget": null, "total": 75000, "sisa": null}
+{"month": "2026-11", "budget": null, "total": 75000, "remaining": null}
 ```
 
 ## Error
 
-Bentuk `error` selalu sama. `pesan` boleh langsung ditampilkan app. `isian` hanya ada jika kesalahannya pada kolom tertentu.
+Bentuk `error` selalu sama. `message` boleh langsung ditampilkan app. `fields` hanya ada jika kesalahannya pada kolom tertentu.
 
 ```json
 {
-  "error": {"kode": "isian_tidak_valid", "pesan": "Ada isian yang perlu diperbaiki.",
-    "isian": {"nominal": "Nominal harus lebih dari 0."}}
+  "error": {"code": "validation_error", "message": "Ada isian yang perlu diperbaiki.",
+    "fields": {"amount": "Nominal harus lebih dari 0."}}
 }
 ```
 
-| HTTP | `kode` | Kapan | Yang dilakukan app |
+| HTTP | `code` | Kapan | Yang dilakukan app |
 |---|---|---|---|
-| 401 | `login_google_gagal` | Token Google palsu atau kedaluwarsa | Tetap di layar login, tampilkan `pesan` |
-| 401 | `sesi_tidak_berlaku` | Token sesi tidak ada, salah, atau kedaluwarsa | Hapus token, buka layar login |
-| 404 | `tidak_ditemukan` | Data atau alamat tidak ada, data milik orang lain, atau `id` bukan UUID yang benar | Tampilkan `pesan`, muat ulang daftar. Khusus kirim ulang hapus, anggap sudah terhapus |
-| 405 | `metode_tidak_didukung` | Metode HTTP salah | Tampilkan `pesan`, perbaiki kode app |
-| 409 | `mungkin_dobel` | Struk mirip data yang sudah ada | Tanya pengguna |
-| 422 | `nominal_tidak_terbaca` | Nominal di teks struk tidak terbaca atau di luar batas | Buka form isian |
-| 422 | `isian_tidak_valid` | Isian salah atau JSON rusak | Tampilkan pesan di kolomnya. Jika `teks` yang salah, buka form isian |
-| 500 | `kesalahan_server` | Server bermasalah, termasuk saat Google tidak bisa dihubungi | Tampilkan `pesan` dan tombol coba lagi |
+| 401 | `google_login_failed` | Token Google palsu atau kedaluwarsa | Tetap di layar login, tampilkan `message` |
+| 401 | `invalid_session` | Token sesi tidak ada, salah, atau kedaluwarsa | Hapus token, buka layar login |
+| 404 | `not_found` | Data atau alamat tidak ada, data milik orang lain, atau `id` bukan UUID yang benar | Tampilkan `message`, muat ulang daftar. Khusus kirim ulang hapus, anggap sudah terhapus |
+| 405 | `method_not_allowed` | Metode HTTP salah | Tampilkan `message`, perbaiki kode app |
+| 409 | `possible_duplicate` | Struk mirip data yang sudah ada | Tanya pengguna |
+| 422 | `amount_not_found` | Nominal di teks struk tidak terbaca atau di luar batas | Buka form isian |
+| 422 | `validation_error` | Isian salah atau JSON rusak | Tampilkan pesan di kolomnya. Jika `text` yang salah, buka form isian |
+| 500 | `server_error` | Server bermasalah, termasuk saat Google tidak bisa dihubungi | Tampilkan `message` dan tombol coba lagi |
 
-- Khusus `mungkin_dobel`, ada kolom tambahan `pengeluaran` di luar `error`. Contohnya ada di bagian struk yang sama.
+- Khusus `possible_duplicate`, ada kolom tambahan `expense` di luar `error`. Contohnya ada di bagian struk yang sama.
 - Bentuk error bawaan FastAPI berbeda, jadi server wajib mengubahnya ke bentuk ini. Ini berlaku untuk 422, 404, 405, dan 500.
 - Error 422 bawaan FastAPI juga bisa memuat isi kiriman. Jangan pernah mengembalikan atau mencatat teks struk di error.
-- Tidak ada internet bukan error dari server. App membuat pesannya sendiri. Saat mencoba menyimpan lagi, pakai `id_permintaan` yang sama.
-- Jika balasan error bukan JSON atau `kode`-nya tidak dikenal, app menampilkan pesan umum.
+- Tidak ada internet bukan error dari server. App membuat pesannya sendiri. Saat mencoba menyimpan lagi, pakai `request_id` yang sama.
+- Jika balasan error bukan JSON atau `code`-nya tidak dikenal, app menampilkan pesan umum.
 
 ## Keputusan
 

@@ -494,3 +494,202 @@ def test_item_count_is_not_a_total(count):
 
 def test_unreadable_total_still_blocks_subtotal():
     assert read_receipt("Total Rp25.O00\nSubtotal Rp20.000").amount is None
+
+
+@pytest.mark.parametrize("label", ["Jumlah", "Amount", "Nominal", "Jumlah pembayaran"])
+def test_money_needs_evidence(label):
+    for separator in (" ", ": ", " = ", "\n"):
+        assert read_receipt(f"{label}{separator}3\nHarga satuan Rp12000").amount is None
+        assert read_receipt(f"{label}{separator}3\nAdmin Rp0").amount is None
+        assert read_receipt(f"{label}{separator}12000").amount is None
+        assert read_receipt(f"{label}{separator}12.000").amount == 12000
+        assert read_receipt(f"{label}{separator}Rp3").amount == 3
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Jumlah 3\nHarga satuan Rp12000\nQRIS Rp36000", 36000),
+    ("Total belanja Rp42000\nDiskon Rp4000\nQRIS Rp38000", 38000),
+    ("Total 42.000\nVoucher spesial -Rp4000", None),
+    ("Total transaksi Rp42000\nBiaya penanganan: 1500", None),
+    ("Total\n42.000\nDiskon\n4.000\nBayar\n38.000", 38000),
+    ("Total 42.000\nDiskon Rp0", 42000),
+    ("Total 14.000\nTunai 20.000\nKembali 6.000", 14000),
+    ("Total 42.000\nQRIS Rp20.000\nDebit Rp22.000", None),
+    ("Total 42.000\nMetode pembayaran: QRIS", 42000),
+    ("Total 42.000\nQRIS\nTransaksi berhasil", 42000),
+])
+def test_final_payment(text, expected):
+    assert read_receipt(text).amount == expected
+
+
+@pytest.mark.parametrize("tender", ["QRIS", "Debit", "Bayar", "Kartu debit", "Bayar via QRIS"])
+def test_different_payment_blocks_earlier_total(tender):
+    for separator in (" ", ": ", " = ", "\n"):
+        result = read_receipt(f"Total Rp42.000\n{tender}{separator}Rp38.000")
+        assert result.amount in (None, 38000)
+
+
+@pytest.mark.parametrize("line", [
+    "Pembayaran gagal. Jika saldo terpotong, hubungi kami",
+    "Transaksi gagal, jika perlu coba lagi", "Jika perlu, pembayaran gagal",
+    "If payment failed, call us. Payment declined", "Belum bayar", "Belum lunas",
+    "Status: Belum dibayarkan", "Menunggu pembayaran", "Unpaid", "Payment not yet paid",
+    "Status pembayaran belum selesai", "Pembayaran belum dikonfirmasi",
+])
+def test_unpaid_or_failed_even_with_advice(line):
+    assert read_receipt(f"Sukses\n{line}\nTotal Rp17.400").amount is None
+
+
+def test_help_on_a_successful_receipt():
+    text = "Pembayaran berhasil\nJika transaksi gagal, hubungi kami\nTotal Rp17.400"
+    assert read_receipt(text).amount == 17400
+
+
+@pytest.mark.parametrize("label", [
+    "Nama pelanggan", "Customer name", "Payer", "Pemesan", "Atas nama", "a.n.",
+    "Akun", "Rekening", "Member", "Kasir", "Pembeli", "Pemilik akun", "Nama nasabah",
+])
+def test_person_labels_never_supply_a_merchant(label):
+    for separator in (": ", " - ", " = ", " — ", "\n"):
+        for prefix in ("", "Sukses\n", "Merchant: "):
+            text = f"{prefix}{label}{separator}Kedai Rahasia\nTotal Rp19.300"
+            assert read_receipt(text).merchant is None
+
+
+@pytest.mark.parametrize("line", [
+    "uji@example.invalid", "Kopi uji@example.invalid", "Kopi 0812-3456-7890 (Uji)",
+    "Kopi 1234 5678 9000 cabang", "Kopi +62 (812) 0000 0000", "Kopi ****1234",
+    "Grab", "GrabFood", "Gojek", "GoPay", "ShopeePay", "OVO",
+])
+def test_contact_details_and_apps_are_not_names(line):
+    for prefix in ("", "Pembayaran sukses\n", "Merchant: "):
+        assert read_receipt(f"{prefix}{line}\nTotal Rp19.300").merchant is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Grab\nMerchant: Kedai Mawar", "Kedai Mawar"),
+    ("Gojek\nKedai Tanpa Label", None), ("Total Rp12.000\nKopi Rahasia", None),
+    ("Keterangan baru\nKedai Rahasia", None), ("Pesan:\nKantin Rahasia", None),
+    ("Kantin Fasilkom - Bu Dewi", "Kantin Fasilkom - Bu Dewi"),
+    ("PERTAMINA SPBU 34-16401", "PERTAMINA SPBU 34-16401"),
+    ("Sukses\nPERTAMINA SPBU 34-16401", "PERTAMINA SPBU 34-16401"),
+])
+def test_merchant_evidence(text, expected):
+    assert read_receipt(text).merchant == expected
+
+
+@pytest.mark.parametrize("heading", [
+    "Batas pembayaran", "Voucher berlaku sampai", "Voucher", "Tanggal pengiriman",
+    "Pengambilan barang", "Jadwal berikutnya", "Payment deadline", "Pesan:", "Pesan",
+    "Waktu kedatangan", "Tanggal jatuh tempo", "Diskon berakhir", "Kode booking",
+])
+def test_only_transaction_headings_can_introduce_dates(heading):
+    result = read_receipt(f"{heading}\n04/09/2026\nTotal Rp18.700")
+    assert (result.amount, result.spent_on) == (18700, None)
+
+
+@pytest.mark.parametrize("text, day", [
+    ("27 Desember 2026 • 19:05", 27), ("13 Dec 2026 10:20 AM", 13),
+    ("22.12.26-16:40 2.0.15", 22), ("Tgl: 19 Des 2026", 19),
+    ("Pesan: Semangat belajar\n26 Des 2026", 26), ("Waktu transaksi\n26 Des 2026", 26),
+])
+def test_transaction_date_formats(text, day):
+    assert read_receipt(text).spent_on == date(2026, 12, day)
+
+
+def test_date_after_complete_columns():
+    text = "Merchant: Warmindo Burjo Mba Yanti\nNominal\nBiaya Admin\nTotal\nRp14.000\nRp1.000\nRp15.000"
+    result = read_receipt(text + "\n23 Des 2026")
+    assert (result.amount, result.spent_on) == (15000, date(2026, 12, 23))
+    assert read_receipt(text + "\nRp9.000").amount is None
+    assert read_receipt(text + "\nRp9.000\nQRIS Rp15.000").amount is None
+
+
+@pytest.mark.parametrize("line", [
+    "Batal pembayaran", "Transaksi batal. Bila ragu, cek aplikasi",
+    "Belum terbayar", "Belum melunasi pembayaran", "Payment not completed",
+    "Pembayaran masih belum tuntas", "Tagihan belum dibayar penuh",
+])
+def test_negative_status_beats_success(line):
+    assert read_receipt(f"Berhasil\nTotal Rp42.000\n{line}").amount is None
+
+
+@pytest.mark.parametrize("line", [
+    "Potongan musiman — Rp2.000", "Ongkos bungkus Rp2.000", "Subsidi: Rp2.000",
+    "Urunan khusus\nRp2.000", "Dompet lokal: Rp40.000", "QRIS - Rp40.000",
+    "Diskon\nRp2.000", "Biaya kecil = 2.000",
+])
+def test_more_money_after_total_needs_explanation(line):
+    assert read_receipt(f"Total belanja Rp42.000\n{line}").amount is None
+
+
+@pytest.mark.parametrize("line", [
+    "Pendaftar — PINUSUJI", "Pengaju – PINUSUJI", "Kartu milik: PINUSUJI",
+    "Nama lengkap - PINUSUJI", "Kedai Nina (a.n. PINUSUJI)", "0812 0000 0000 PINUSUJI",
+    "Kopi xxxxx-1234", "Penanggung jawab = PINUSUJI",
+])
+def test_non_shop_details_are_not_merchants(line):
+    assert read_receipt(f"Sukses\n{line}\nTotal Rp2.000").merchant is None
+
+
+@pytest.mark.parametrize("chunk", ["X", "A\n", "1-", "Sukses\n"])
+def test_long_names_and_masks(chunk):
+    text = (chunk * 10000)[:10000]
+    start = perf_counter()
+    read_receipt(text)
+    assert perf_counter() - start < 0.5
+
+
+@pytest.mark.parametrize("label", ["Nominal", "Subtotal", "Total"])
+def test_unknown_payment_blocks_any_earlier_amount(label):
+    for separator in (" ", ": ", " = ", "\n"):
+        text = f"{label}: Rp42.000\nDompet permai{separator}Rp38.000"
+        assert read_receipt(text).amount is None
+
+
+@pytest.mark.parametrize("text", [
+    "Total\nDiskon\nRp42.000\nRp4.000",
+    "Total belanja\nBiaya layanan\nRp42.000\nRp4.000",
+    "Total 42.000\nBayar 50.000\nKembali 8.000",
+    "Total Rp42.000\nQRIS Rp4.000\nTunai Rp38.000",
+    "Total Rp42.000\nDebit Rp5.000\nBayar Rp37.000",
+])
+def test_uncertain_breakdown_is_not_a_final_payment(text):
+    assert read_receipt(text).amount is None
+
+
+@pytest.mark.parametrize("line", [
+    "Jika butuh bantuan, telepon kami — transaksi gagal",
+    "Bila perlu hubungi kami: belum lunas", "If needed call us | payment failed",
+    "Status: Unsuccessful. If necessary, try again",
+])
+def test_help_cannot_hide_a_new_clause(line):
+    assert read_receipt(f"{line}\nTotal Rp7.000").amount is None
+
+
+@pytest.mark.parametrize("heading", [
+    "Pesan tanpa nilai:", "Pesan:", "Tanggal promo", "Pesan -", "Masa berlaku voucher",
+    "Tanggal kedaluwarsa:", "Tanggal akhir promo", "Batas penukaran voucher",
+])
+def test_empty_heading_after_payment_cannot_claim_date(heading):
+    assert read_receipt(f"Total Rp20.000\n{heading}\n26 Des 2026").spent_on is None
+
+
+@pytest.mark.parametrize("name", [
+    "LinkAja", "ShopeeFood", "GrabPay", "A. N. PINUSUJI", "Kopi +62-812-000-123",
+    "Nama pemesan–PINUSUJI", "Kedai 1234-****-5678",
+])
+def test_private_and_platform_variations(name):
+    assert read_receipt(f"Sukses\n{name}\nTotal Rp2.000").merchant is None
+
+
+@pytest.mark.parametrize("line", [
+    "Kedai Uji. Transaksi gagal.", "Warung Uji - pembayaran belum lunas",
+    "Kopi Uji | Payment pending", "Kios Uji, dibatalkan oleh pelanggan",
+])
+def test_shop_cannot_hide_payment_status(line):
+    assert read_receipt(f"Sukses\n{line}\nTotal Rp1.000").amount is None
+
+
+def test_unlabelled_price_before_discount_is_not_payment():
+    assert read_receipt("Berhasil\nKedai Uji\nRp38.000\nDiskon Rp4.000").amount is None

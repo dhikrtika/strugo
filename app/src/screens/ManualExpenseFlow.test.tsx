@@ -1,0 +1,829 @@
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react-native';
+import { type ShareIntent } from 'expo-share-intent';
+
+import { StrugoApp } from '../../App';
+import { useManualExpenseForm } from '../hooks/useManualExpenseForm';
+import {
+  createManualExpense,
+  type FetchLike,
+  type ManualExpenseRecord,
+} from '../services/expenseApi';
+import { submitReceiptText } from '../services/strukApi';
+
+interface MockShareIntentHookValue {
+  isReady: boolean;
+  hasShareIntent: boolean;
+  shareIntent: ShareIntent;
+  resetShareIntent: jest.Mock;
+  error: string | null;
+}
+
+const EMPTY_SHARE_INTENT: ShareIntent = {
+  files: null,
+  text: null,
+  webUrl: null,
+  type: null,
+};
+
+let mockShareState: MockShareIntentHookValue = {
+  isReady: true,
+  hasShareIntent: false,
+  shareIntent: EMPTY_SHARE_INTENT,
+  resetShareIntent: jest.fn(),
+  error: null,
+};
+
+jest.mock('expo-share-intent', () => ({
+  useShareIntent: () => mockShareState,
+}));
+
+const FAKE_API_URL = 'http://10.0.2.2:8000';
+const FAKE_TOKEN_A = 'sample-session-token-account-a';
+const FAKE_TOKEN_B = 'sample-session-token-account-b';
+const FAKE_REQUEST_ID_1 = 'c48e2a19-73d6-4b05-9f8c-1e6a0d5b3f72';
+const FAKE_REQUEST_ID_2 = '9b1d4e70-2a3c-4f88-9c12-7e6d5c4b3a21';
+const FAKE_IMAGE_URI =
+  'file:///data/user/0/com.strugo.app/cache/fake-qris-receipt.jpg';
+
+const SAMPLE_SAVED_EXPENSE: ManualExpenseRecord = {
+  id: 'b2c94e07-1d5a-4f68-9e3b-8a7d0c6f1e24',
+  amount: 25000,
+  merchant: 'Fotokopi Kampus',
+  spent_on: '2026-12-29',
+  source: 'manual',
+  created_at: '2026-12-29T06:02:10Z',
+};
+
+function createImageShareIntent(uri: string = FAKE_IMAGE_URI): ShareIntent {
+  return {
+    type: 'media',
+    text: null,
+    webUrl: null,
+    files: [
+      {
+        path: uri,
+        mimeType: 'image/jpeg',
+        fileName: 'fake-qris-receipt.jpg',
+        size: 64000,
+        width: 1080,
+        height: 1920,
+        duration: null,
+      },
+    ],
+  };
+}
+
+function createJsonResponse(status: number, body: unknown): Response {
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    text: jest.fn().mockResolvedValue(JSON.stringify(body)),
+    json: jest.fn().mockResolvedValue(body),
+  } as unknown as Response;
+}
+
+describe('Manual Expense Input Flow (Issue #12)', () => {
+  const originalApiUrl = process.env.EXPO_PUBLIC_API_URL;
+
+  beforeEach(() => {
+    process.env.EXPO_PUBLIC_API_URL = FAKE_API_URL;
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: false,
+      shareIntent: EMPTY_SHARE_INTENT,
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+    if (originalApiUrl === undefined) {
+      delete process.env.EXPO_PUBLIC_API_URL;
+    } else {
+      process.env.EXPO_PUBLIC_API_URL = originalApiUrl;
+    }
+  });
+
+  it('defaults to today local date, switches via Hari ini and Kemarin chips, formats amount, and displays server 201 data on HomeScreen', async () => {
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const infoSpy = jest.spyOn(console, 'info').mockImplementation(() => {});
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    // Server returns canonical values that prove UI renders from 201 response body, not raw form text.
+    const serverReturnedExpense: ManualExpenseRecord = {
+      id: 'b2c94e07-1d5a-4f68-9e3b-8a7d0c6f1e24',
+      amount: 25000,
+      merchant: 'Fotokopi Kampus Pusat',
+      spent_on: '2026-12-28',
+      source: 'manual',
+      created_at: '2026-12-29T06:02:10Z',
+    };
+
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue(createJsonResponse(201, serverReturnedExpense));
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-29'}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('home-manual-expense-fab')).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-screen')).toBeTruthy();
+    });
+
+    expect(screen.queryByTestId('manual-expense-fallback-banner')).toBeNull();
+    expect(screen.getByTestId('manual-date-input').props.value).toBe(
+      '2026-12-29'
+    );
+    expect(screen.getByTestId('manual-date-helper')).toHaveTextContent(
+      '29 Des 2026'
+    );
+
+    // Quick chip Kemarin -> 2026-12-28, then Hari ini -> 2026-12-29, then back to Kemarin.
+    await fireEvent.press(screen.getByTestId('manual-date-chip-yesterday'));
+    expect(screen.getByTestId('manual-date-input').props.value).toBe(
+      '2026-12-28'
+    );
+    expect(screen.getByTestId('manual-date-helper')).toHaveTextContent(
+      '28 Des 2026'
+    );
+
+    await fireEvent.press(screen.getByTestId('manual-date-chip-today'));
+    expect(screen.getByTestId('manual-date-input').props.value).toBe(
+      '2026-12-29'
+    );
+
+    await fireEvent.press(screen.getByTestId('manual-date-chip-yesterday'));
+    expect(screen.getByTestId('manual-date-input').props.value).toBe(
+      '2026-12-28'
+    );
+
+    // Tapping anywhere on the Nominal Pressable container focuses the TextInput.
+    const amountInput = screen.getByTestId('manual-amount-input');
+    const focusSpy = jest.fn();
+    Object.defineProperty(amountInput, 'focus', {
+      configurable: true,
+      value: focusSpy,
+    });
+    await fireEvent.press(screen.getByTestId('manual-amount-pressable'));
+
+    // Format amount 25000 -> 25.000.
+    await fireEvent.changeText(amountInput, '25000');
+    expect(screen.getByTestId('manual-amount-input').props.value).toBe(
+      '25.000'
+    );
+
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      '  Fotokopi Kampus  '
+    );
+
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-saved-card')).toBeTruthy();
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe(`${FAKE_API_URL}/v1/expenses`);
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual({
+      request_id: FAKE_REQUEST_ID_1,
+      amount: 25000,
+      merchant: 'Fotokopi Kampus',
+      spent_on: '2026-12-28',
+    });
+
+    // Displayed confirmation comes strictly from the 201 server response body.
+    expect(screen.getByTestId('manual-saved-merchant')).toHaveTextContent(
+      'Fotokopi Kampus Pusat'
+    );
+    expect(screen.getByTestId('manual-saved-amount')).toHaveTextContent(
+      'Rp25.000'
+    );
+    expect(screen.getByTestId('manual-saved-date')).toHaveTextContent(
+      '28 Des 2026'
+    );
+
+    await fireEvent.press(screen.getByTestId('manual-saved-dismiss-button'));
+    expect(screen.queryByTestId('manual-expense-saved-card')).toBeNull();
+
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(infoSpy).not.toHaveBeenCalled();
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it('validates amount (empty, zero, over-max), merchant (empty, >100 Unicode chars, accepts 99+emoji), and invalid calendar date inline', async () => {
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue(createJsonResponse(201, SAMPLE_SAVED_EXPENSE));
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-29'}
+      />
+    );
+
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+
+    // Empty submit rejects amount and merchant without firing HTTP.
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    expect(screen.getByTestId('manual-amount-error')).toHaveTextContent(
+      'Nominal wajib diisi.'
+    );
+    expect(screen.getByTestId('manual-merchant-error')).toHaveTextContent(
+      'Nama toko wajib diisi.'
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Zero amount + whitespace merchant + impossible date 2026-02-31.
+    await fireEvent.changeText(screen.getByTestId('manual-amount-input'), '0');
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      '   '
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-date-input'),
+      '2026-02-31'
+    );
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+
+    expect(screen.getByTestId('manual-amount-error')).toHaveTextContent(
+      'Nominal harus lebih dari Rp0.'
+    );
+    expect(screen.getByTestId('manual-merchant-error')).toHaveTextContent(
+      'Nama toko wajib diisi.'
+    );
+    expect(screen.getByTestId('manual-date-error')).toHaveTextContent(
+      /Tanggal tidak valid/
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Over-max amount + 101 Unicode code-point merchant (100 ASCII + 1 emoji).
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '1000000001'
+    );
+    expect(screen.getByTestId('manual-amount-input').props.value).toBe(
+      '1.000.000.001'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      `${'A'.repeat(100)}🍜`
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-date-input'),
+      '2026-12-29'
+    );
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+
+    expect(screen.getByTestId('manual-amount-error')).toHaveTextContent(
+      'Nominal maksimal Rp1.000.000.000.'
+    );
+    expect(screen.getByTestId('manual-merchant-error')).toHaveTextContent(
+      'Nama toko maksimal 100 karakter.'
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 99 ASCII + 1 emoji (100 Unicode code points, 101 UTF-16 code units) IS accepted!
+    const valid100UnicodeMerchant = `${'A'.repeat(99)}🍜`;
+    expect(valid100UnicodeMerchant.length).toBe(101);
+    expect(Array.from(valid100UnicodeMerchant)).toHaveLength(100);
+
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '25000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      valid100UnicodeMerchant
+    );
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-saved-card')).toBeTruthy();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).merchant).toBe(
+      valid100UnicodeMerchant
+    );
+  });
+
+  it('blocks rapid double-taps on Simpan so only ONE POST /v1/expenses request fires', async () => {
+    let resolveRequest: ((response: Response) => void) | null = null;
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveRequest = resolve;
+          })
+      );
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-29'}
+      />
+    );
+
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '15000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+
+    const submitButton = screen.getByTestId('manual-expense-submit-button');
+    await fireEvent.press(submitButton);
+    await fireEvent.press(submitButton);
+
+    expect(screen.getByTestId('manual-expense-submit-button')).toHaveTextContent(
+      'Menyimpan...'
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveRequest?.(createJsonResponse(201, SAMPLE_SAVED_EXPENSE));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-saved-card')).toBeTruthy();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses the exact same request_id across offline and timeout retries with honest uncertain copy', async () => {
+    const createIdMock = jest
+      .fn<string, []>()
+      .mockReturnValueOnce(FAKE_REQUEST_ID_1)
+      .mockReturnValueOnce(FAKE_REQUEST_ID_2);
+
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockImplementationOnce(
+        (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new Error('AbortError'));
+            });
+          })
+      )
+      .mockResolvedValueOnce(createJsonResponse(201, SAMPLE_SAVED_EXPENSE));
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={createIdMock}
+        getTodayLocalDate={() => '2026-12-29'}
+        requestTimeoutMs={30}
+      />
+    );
+
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '25000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+
+    // Attempt 1: network drop.
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-form-error')).toBeTruthy();
+    });
+    expect(screen.getByTestId('manual-expense-form-error')).toHaveTextContent(
+      /mungkin sudah tersimpan atau belum/
+    );
+
+    // Attempt 2: timeout.
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-form-error')).toHaveTextContent(
+        /Waktu tunggu server habis/
+      );
+    });
+
+    // Attempt 3: succeeds with 201.
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-saved-card')).toBeTruthy();
+    });
+
+    expect(createIdMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const body1 = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    const body2 = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    const body3 = JSON.parse(String(fetchMock.mock.calls[2][1]?.body));
+    expect(body1.request_id).toBe(FAKE_REQUEST_ID_1);
+    expect(body2.request_id).toBe(FAKE_REQUEST_ID_1);
+    expect(body3.request_id).toBe(FAKE_REQUEST_ID_1);
+  });
+
+  it('maps server 422 validation_error fields to inline field errors', async () => {
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValueOnce(
+        createJsonResponse(422, {
+          error: {
+            code: 'validation_error',
+            message: 'Ada isian yang perlu diperbaiki.',
+            fields: {
+              amount: 'Nominal harus lebih dari 0.',
+              merchant: 'Nama toko tidak valid.',
+              spent_on: 'Tanggal di luar rentang.',
+            },
+          },
+        })
+      );
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-29'}
+      />
+    );
+
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '15000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-amount-error')).toBeTruthy();
+    });
+
+    expect(screen.getByTestId('manual-amount-error')).toHaveTextContent(
+      'Nominal harus lebih dari 0.'
+    );
+    expect(screen.getByTestId('manual-merchant-error')).toHaveTextContent(
+      'Nama toko tidak valid.'
+    );
+    expect(screen.getByTestId('manual-date-error')).toHaveTextContent(
+      'Tanggal di luar rentang.'
+    );
+    expect(screen.queryByTestId('manual-expense-form-error')).toBeNull();
+  });
+
+  it('calls handleSessionExpired with the exact submitted token on 401 invalid_session and returns to LoginScreen', async () => {
+    const clearStoredSession = jest.fn().mockResolvedValue(true);
+    const onSessionExpired = jest.fn();
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValueOnce(
+        createJsonResponse(401, {
+          error: {
+            code: 'invalid_session',
+            message: 'Sesi berakhir. Silakan masuk lagi.',
+          },
+        })
+      );
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        clearStoredSession={clearStoredSession}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-29'}
+        onSessionExpired={onSessionExpired}
+      />
+    );
+
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '15000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('login-session-expired-banner')).toBeTruthy();
+    });
+
+    expect(clearStoredSession).toHaveBeenCalledTimes(1);
+    expect(onSessionExpired).toHaveBeenCalledWith(
+      'Sesi berakhir. Silakan masuk lagi.',
+      FAKE_TOKEN_A
+    );
+    expect(screen.queryByTestId('manual-expense-screen')).toBeNull();
+  });
+
+  it('opens ManualExpenseScreen with info banner from #10 422 amount_not_found Isi manual and submits via POST /v1/expenses with a fresh request_id', async () => {
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+
+    const createIdMock = jest
+      .fn<string, []>()
+      .mockReturnValueOnce(FAKE_REQUEST_ID_1)
+      .mockReturnValueOnce(FAKE_REQUEST_ID_2);
+
+    const receiptFetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValueOnce(
+        createJsonResponse(422, {
+          error: {
+            code: 'amount_not_found',
+            message: 'Nominal tidak terbaca. Isi sendiri, ya.',
+          },
+        })
+      );
+
+    const manualFetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValueOnce(createJsonResponse(201, SAMPLE_SAVED_EXPENSE));
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: manualFetchMock })
+        }
+        createRequestId={createIdMock}
+        extractText={jest.fn().mockResolvedValue('WARUNG BU SARI\n28 Des 2026')}
+        getTodayLocalDate={() => '2026-12-29'}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: receiptFetchMock })
+        }
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-manual-fallback')).toBeTruthy();
+    });
+
+    // Clear active share intent before tapping Isi manual.
+    mockShareState = {
+      ...mockShareState,
+      hasShareIntent: false,
+      shareIntent: EMPTY_SHARE_INTENT,
+    };
+
+    await fireEvent.press(screen.getByText('Isi manual'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-screen')).toBeTruthy();
+    });
+
+    expect(screen.getByTestId('manual-expense-fallback-banner')).toHaveTextContent(
+      'Nominal tidak terbaca. Isi sendiri, ya.'
+    );
+
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '25000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-saved-card')).toBeTruthy();
+    });
+
+    // Share overlay is cleared and manual request used a fresh request_id.
+    expect(screen.queryByTestId('receipt-manual-fallback')).toBeNull();
+    expect(receiptFetchMock).toHaveBeenCalledTimes(1);
+    expect(manualFetchMock).toHaveBeenCalledTimes(1);
+
+    const receiptBody = JSON.parse(
+      String(receiptFetchMock.mock.calls[0][1]?.body)
+    );
+    const manualBody = JSON.parse(
+      String(manualFetchMock.mock.calls[0][1]?.body)
+    );
+    expect(receiptBody.request_id).toBe(FAKE_REQUEST_ID_1);
+    expect(manualBody.request_id).toBe(FAKE_REQUEST_ID_2);
+    expect(manualBody.request_id).not.toBe(receiptBody.request_id);
+  });
+
+  it('clears the #10 share fallback overlay cleanly when cancelling ManualExpenseScreen', async () => {
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        extractText={jest.fn().mockResolvedValue('   ')}
+        getTodayLocalDate={() => '2026-12-29'}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-manual-fallback')).toBeTruthy();
+    });
+
+    mockShareState = {
+      ...mockShareState,
+      hasShareIntent: false,
+      shareIntent: EMPTY_SHARE_INTENT,
+    };
+
+    await fireEvent.press(screen.getByTestId('manual-fallback-open-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-screen')).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByTestId('manual-expense-back-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('home-screen')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('receipt-manual-fallback')).toBeNull();
+    expect(screen.getByTestId('home-manual-expense-fab')).toBeTruthy();
+  });
+
+  it('aborts in-flight save, closes ManualExpenseScreen, and clears form state when switching accounts', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockImplementationOnce(
+        (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            capturedSignal = init?.signal ?? undefined;
+            init?.signal?.addEventListener('abort', () => {
+              reject(new Error('AbortError'));
+            });
+          })
+      );
+
+    const { rerender } = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-29'}
+      />
+    );
+
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '15000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Switch from Account A to Account B while save is in flight.
+    await rerender(
+      <StrugoApp
+        authToken={FAKE_TOKEN_B}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_2}
+        getTodayLocalDate={() => '2026-12-29'}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('home-screen')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('manual-expense-screen')).toBeNull();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    // Reopening the manual form under Account B starts clean with empty fields.
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    expect(screen.getByTestId('manual-amount-input').props.value).toBe('');
+    expect(screen.getByTestId('manual-merchant-input').props.value).toBe('');
+  });
+
+  it('aborts and resets useManualExpenseForm directly if authToken changes while mounted', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const onSaved = jest.fn();
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockImplementationOnce(
+        (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            capturedSignal = init?.signal ?? undefined;
+            init?.signal?.addEventListener('abort', () => {
+              reject(new Error('AbortError'));
+            });
+          })
+      );
+
+    const hook = await renderHook(
+      ({ token }: { readonly token: string | null }) =>
+        useManualExpenseForm({
+          apiUrl: FAKE_API_URL,
+          authToken: token,
+          createExpense: (options) =>
+            createManualExpense({ ...options, fetchImpl: fetchMock }),
+          createRequestId: () => FAKE_REQUEST_ID_1,
+          getTodayLocalDate: () => '2026-12-29',
+          onSaved,
+        }),
+      { initialProps: { token: FAKE_TOKEN_A as string | null } }
+    );
+
+    await act(async () => {
+      hook.result.current.setAmountText('15000');
+      hook.result.current.setMerchant('Warung Bu Sari');
+    });
+
+    let pendingSubmit: Promise<void> | undefined;
+    await act(async () => {
+      pendingSubmit = hook.result.current.submit();
+      await Promise.resolve();
+    });
+
+    expect(hook.result.current.isSubmitting).toBe(true);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await hook.rerender({ token: FAKE_TOKEN_B });
+    await act(async () => {
+      await pendingSubmit;
+    });
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(hook.result.current.isSubmitting).toBe(false);
+    expect(hook.result.current.amountText).toBe('');
+    expect(hook.result.current.merchant).toBe('');
+    expect(onSaved).not.toHaveBeenCalled();
+
+    await hook.unmount();
+  });
+});

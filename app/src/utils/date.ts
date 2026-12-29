@@ -118,6 +118,32 @@ export function formatLocalDate(date: Date = new Date()): string {
 }
 
 /**
+ * Shifts a YYYY-MM-DD calendar date by a whole number of days using pure
+ * Gregorian calendar math without local timezone or DST drift.
+ */
+export function shiftCalendarDate(isoDate: string, deltaDays: number): string {
+  const normalizedBase = isValidCalendarDate(isoDate.trim())
+    ? isoDate.trim()
+    : formatLocalDate();
+  const match = ISO_DATE_PATTERN.exec(normalizedBase);
+  if (!match) {
+    return normalizedBase;
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const shifted = new Date(
+    Date.UTC(year, month - 1, day + Math.trunc(deltaDays))
+  );
+
+  const outYear = String(shifted.getUTCFullYear()).padStart(4, '0');
+  const outMonth = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const outDay = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${outYear}-${outMonth}-${outDay}`;
+}
+
+/**
  * Formats a YYYY-MM-DD calendar date into concise Indonesian form (e.g. "28 Des 2026")
  * using plain calendar parts without Date/UTC conversion.
  */

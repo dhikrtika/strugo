@@ -17,10 +17,15 @@ import {
 } from './src/hooks/useReceiptShareFlow';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { LoginScreen } from './src/screens/LoginScreen';
+import { ManualExpenseScreen } from './src/screens/ManualExpenseScreen';
 import {
   type loginWithGoogle,
   type logoutSession,
 } from './src/services/authApi';
+import {
+  type createManualExpense,
+  type ManualExpenseRecord,
+} from './src/services/expenseApi';
 import { type GoogleSignInResult } from './src/services/googleAuth';
 import { type ImageTextExtractor } from './src/services/ocr';
 import {
@@ -44,6 +49,16 @@ const FALLBACK_METRICS: Metrics = {
 const INJECTED_SESSION_EXPIRY = '2099-01-01T00:00:00Z';
 const SIGNED_OUT_SHARE_NOTICE =
   'Masuk dulu untuk menyimpan struk. Setelah masuk, bagikan ulang struk ini ke Strugo.';
+const DEFAULT_FALLBACK_BANNER_MESSAGE =
+  'Nominal tidak terbaca. Isi sendiri, ya.';
+
+type ManualExpenseModalState =
+  | { readonly open: false }
+  | {
+      readonly open: true;
+      readonly fallbackBannerMessage: string | null;
+      readonly openedFromReceiptFallback: boolean;
+    };
 
 export interface AppProps {
   readonly authToken?: string | null;
@@ -61,6 +76,7 @@ export interface AppProps {
   readonly getNowMs?: () => number;
   readonly extractText?: ImageTextExtractor;
   readonly submitReceipt?: typeof submitReceiptText;
+  readonly createManualExpenseApi?: typeof createManualExpense;
   readonly cleanupCachedImage?: CachedReceiptCleanup;
   readonly createRequestId?: () => string;
   readonly getTodayLocalDate?: () => string;
@@ -85,6 +101,7 @@ export function StrugoApp({
   getNowMs,
   extractText,
   submitReceipt,
+  createManualExpenseApi,
   cleanupCachedImage = deleteCachedReceiptImage,
   createRequestId,
   getTodayLocalDate,
@@ -147,6 +164,10 @@ export function StrugoApp({
   const [signedOutShareNotice, setSignedOutShareNotice] = useState<
     string | null
   >(null);
+  const [manualExpenseModal, setManualExpenseModal] =
+    useState<ManualExpenseModalState>({ open: false });
+  const [lastSavedManualExpense, setLastSavedManualExpense] =
+    useState<ManualExpenseRecord | null>(null);
 
   const {
     hasShareIntent,
@@ -167,10 +188,12 @@ export function StrugoApp({
     cleanupCachedImageRef.current = cleanupCachedImage;
   }, [cleanupCachedImage]);
 
-  const handleReceiptSessionExpired = useCallback(
+  const handleApiSessionExpired = useCallback(
     (message: string, rejectedToken: string) => {
       const didExpireActiveSession = handleSessionExpired(rejectedToken);
       if (didExpireActiveSession) {
+        setManualExpenseModal({ open: false });
+        setLastSavedManualExpense(null);
         onSessionExpired?.(message, rejectedToken);
       }
     },
@@ -194,16 +217,26 @@ export function StrugoApp({
     createRequestId,
     getTodayLocalDate,
     requestTimeoutMs,
-    onSessionExpired: handleReceiptSessionExpired,
+    onSessionExpired: handleApiSessionExpired,
     onOpenManualInput,
   });
 
+  const activeToken = authSession?.token ?? null;
   const prevAuthStatusRef = useRef(authStatus);
+  const prevActiveTokenRef = useRef(activeToken);
 
-  // Clear any stale signed-out share notice or receipt state on login/logout transitions.
+  // Clear any stale share notice, receipt state, or open manual expense form
+  // on login, logout, or account switch transitions.
   useEffect(() => {
     const statusChanged = prevAuthStatusRef.current !== authStatus;
+    const tokenChanged = prevActiveTokenRef.current !== activeToken;
     prevAuthStatusRef.current = authStatus;
+    prevActiveTokenRef.current = activeToken;
+
+    if (isSigningOut || authStatus !== 'signed_in' || tokenChanged) {
+      setManualExpenseModal({ open: false });
+      setLastSavedManualExpense(null);
+    }
 
     if (isSigningOut) {
       setSignedOutShareNotice(null);
@@ -215,7 +248,7 @@ export function StrugoApp({
       setSignedOutShareNotice(null);
       resetReceiptFlow();
     }
-  }, [authStatus, isSigningOut, resetReceiptFlow]);
+  }, [activeToken, authStatus, isSigningOut, resetReceiptFlow]);
 
   useEffect(() => {
     if (!hasShareIntent) {
@@ -256,6 +289,9 @@ export function StrugoApp({
       return;
     }
 
+    setManualExpenseModal({ open: false });
+    setLastSavedManualExpense(null);
+
     if (sharedImage) {
       for (const fileUri of allSharedFileUris) {
         if (fileUri !== sharedImage.uri) {
@@ -294,6 +330,9 @@ export function StrugoApp({
       return;
     }
 
+    setManualExpenseModal({ open: false });
+    setLastSavedManualExpense(null);
+
     reportUnsupportedShare(
       'Gagal menerima gambar dari menu Bagikan. Coba bagikan ulang gambar struk.'
     );
@@ -313,6 +352,8 @@ export function StrugoApp({
 
   const handleSignOut = useCallback(() => {
     setSignedOutShareNotice(null);
+    setManualExpenseModal({ open: false });
+    setLastSavedManualExpense(null);
     resetReceiptFlow();
     void signOut();
   }, [resetReceiptFlow, signOut]);
@@ -320,6 +361,56 @@ export function StrugoApp({
   const handleRetryClearStorage = useCallback(() => {
     void retryClearStoredSession();
   }, [retryClearStoredSession]);
+
+  const handleOpenManualExpense = useCallback(() => {
+    setManualExpenseModal({
+      open: true,
+      fallbackBannerMessage: null,
+      openedFromReceiptFallback: false,
+    });
+  }, []);
+
+  const handleOpenManualFromFallback = useCallback(
+    (reason: ManualFallbackReason, message?: string) => {
+      onOpenManualInput?.(reason);
+      setManualExpenseModal({
+        open: true,
+        fallbackBannerMessage:
+          message?.trim() || DEFAULT_FALLBACK_BANNER_MESSAGE,
+        openedFromReceiptFallback: true,
+      });
+    },
+    [onOpenManualInput]
+  );
+
+  const handleManualExpenseSaved = useCallback(
+    (expense: ManualExpenseRecord) => {
+      const openedFromFallback =
+        manualExpenseModal.open && manualExpenseModal.openedFromReceiptFallback;
+      setManualExpenseModal({ open: false });
+      if (openedFromFallback || receiptState.status === 'manual_fallback') {
+        resetReceiptFlow();
+      }
+      setLastSavedManualExpense(expense);
+    },
+    [manualExpenseModal, receiptState.status, resetReceiptFlow]
+  );
+
+  const handleManualExpenseCancel = useCallback(() => {
+    const openedFromFallback =
+      manualExpenseModal.open && manualExpenseModal.openedFromReceiptFallback;
+    setManualExpenseModal({ open: false });
+    if (openedFromFallback) {
+      resetReceiptFlow();
+    }
+  }, [manualExpenseModal, resetReceiptFlow]);
+
+  const handleDismissManualSaved = useCallback(() => {
+    setLastSavedManualExpense(null);
+  }, []);
+
+  const isManualExpenseOpen =
+    authStatus === 'signed_in' && !isSigningOut && manualExpenseModal.open;
 
   return (
     <SafeAreaProvider initialMetrics={initialWindowMetrics ?? FALLBACK_METRICS}>
@@ -331,23 +422,42 @@ export function StrugoApp({
           </View>
         </SafeAreaView>
       ) : authStatus === 'signed_in' ? (
-        <HomeScreen
-          envResult={envResult}
-          isSigningOut={isSigningOut}
-          onSignOut={handleSignOut}
-          receiptState={receiptState}
-          onConfirmDuplicate={(flowId) => {
-            void confirmDuplicate(flowId);
-          }}
-          onCancelDuplicate={(flowId) => {
-            cancelDuplicate(flowId);
-          }}
-          onRetryReceipt={(flowId) => {
-            void retry(flowId);
-          }}
-          onDismissReceipt={resetReceiptFlow}
-          onManualInputPress={onOpenManualInput}
-        />
+        isManualExpenseOpen ? (
+          <ManualExpenseScreen
+            key={activeToken ?? 'signed-out'}
+            apiUrl={apiUrl}
+            authToken={activeToken}
+            createExpense={createManualExpenseApi}
+            createRequestId={createRequestId}
+            fallbackBannerMessage={manualExpenseModal.fallbackBannerMessage}
+            getTodayLocalDate={getTodayLocalDate}
+            onCancel={handleManualExpenseCancel}
+            onSaved={handleManualExpenseSaved}
+            onSessionExpired={handleApiSessionExpired}
+            requestTimeoutMs={requestTimeoutMs}
+          />
+        ) : (
+          <HomeScreen
+            envResult={envResult}
+            isSigningOut={isSigningOut}
+            lastSavedManualExpense={lastSavedManualExpense}
+            onCancelDuplicate={(flowId) => {
+              cancelDuplicate(flowId);
+            }}
+            onConfirmDuplicate={(flowId) => {
+              void confirmDuplicate(flowId);
+            }}
+            onDismissManualSaved={handleDismissManualSaved}
+            onDismissReceipt={resetReceiptFlow}
+            onManualInputPress={handleOpenManualFromFallback}
+            onOpenManualExpense={handleOpenManualExpense}
+            onRetryReceipt={(flowId) => {
+              void retry(flowId);
+            }}
+            onSignOut={handleSignOut}
+            receiptState={receiptState}
+          />
+        )
       ) : (
         <LoginScreen
           authNotice={

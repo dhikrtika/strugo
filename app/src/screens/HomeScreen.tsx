@@ -2,37 +2,50 @@ import { useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 
 import { type EnvResult } from '../config/env';
 import {
   type ManualFallbackReason,
   type ReceiptFlowState,
 } from '../hooks/useReceiptShareFlow';
+import { type ManualExpenseRecord } from '../services/expenseApi';
 import {
   colors,
   elevation,
   layout,
   radii,
   spacing,
+  tabularNumsStyle,
   typography,
 } from '../theme/tokens';
+import { formatIndonesianDate, formatRupiah } from '../utils/date';
 import { ReceiptShareView } from './ReceiptShareView';
 
 interface HomeScreenProps {
   readonly envResult: EnvResult;
   readonly receiptState?: ReceiptFlowState;
+  readonly lastSavedManualExpense?: ManualExpenseRecord | null;
   readonly isSigningOut?: boolean;
   readonly onSignOut?: () => void;
   readonly onConfirmDuplicate?: (flowId: number) => void;
   readonly onCancelDuplicate?: (flowId: number) => void;
   readonly onRetryReceipt?: (flowId: number) => void;
   readonly onDismissReceipt?: () => void;
-  readonly onManualInputPress?: (reason: ManualFallbackReason) => void;
+  readonly onManualInputPress?: (
+    reason: ManualFallbackReason,
+    message?: string
+  ) => void;
+  readonly onOpenManualExpense?: () => void;
+  readonly onDismissManualSaved?: () => void;
 }
 
 const NOOP = () => undefined;
@@ -40,6 +53,7 @@ const NOOP = () => undefined;
 export function HomeScreen({
   envResult,
   receiptState = { status: 'idle' },
+  lastSavedManualExpense = null,
   isSigningOut = false,
   onSignOut,
   onConfirmDuplicate = NOOP,
@@ -47,13 +61,22 @@ export function HomeScreen({
   onRetryReceipt = NOOP,
   onDismissReceipt = NOOP,
   onManualInputPress,
+  onOpenManualExpense,
+  onDismissManualSaved,
 }: HomeScreenProps) {
   const [isLogoutConfirmVisible, setIsLogoutConfirmVisible] = useState(false);
+  const insets = useSafeAreaInsets();
 
   const handleConfirmLogout = () => {
     setIsLogoutConfirmVisible(false);
     onSignOut?.();
   };
+
+  const showFloatingManualCta =
+    Boolean(onOpenManualExpense) &&
+    !isSigningOut &&
+    !isLogoutConfirmVisible &&
+    receiptState.status === 'idle';
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -83,7 +106,11 @@ export function HomeScreen({
         ) : null}
       </View>
 
-      <View style={styles.container} testID="home-screen">
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        testID="home-screen"
+      >
         <Text style={styles.subtitle}>
           Catat pengeluaran QRIS dan pantau sisa anggaran bulan ini.
         </Text>
@@ -150,6 +177,72 @@ export function HomeScreen({
           />
         ) : (
           <>
+            {lastSavedManualExpense ? (
+              <View
+                style={styles.savedManualCard}
+                testID="manual-expense-saved-card"
+              >
+                <View style={styles.savedHeaderRow}>
+                  <View style={styles.pillHealthy}>
+                    <View style={styles.healthyDot} />
+                    <Text style={styles.pillHealthyText}>Tersimpan</Text>
+                  </View>
+
+                  {onDismissManualSaved ? (
+                    <Pressable
+                      accessibilityLabel="Tutup ringkasan tersimpan"
+                      accessibilityRole="button"
+                      onPress={onDismissManualSaved}
+                      style={({ pressed }) => [
+                        styles.dismissButton,
+                        pressed ? styles.dismissButtonPressed : undefined,
+                      ]}
+                      testID="manual-saved-dismiss-button"
+                    >
+                      <Text style={styles.dismissButtonText}>Tutup</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                <Text style={styles.savedTitle}>Pengeluaran tercatat</Text>
+
+                <Text
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.75}
+                  numberOfLines={1}
+                  style={styles.savedAmount}
+                  testID="manual-saved-amount"
+                >
+                  {formatRupiah(lastSavedManualExpense.amount)}
+                </Text>
+
+                <View style={styles.savedDetailList}>
+                  <View style={styles.savedDetailRow}>
+                    <Text style={styles.savedRowLabel}>Toko</Text>
+                    <Text
+                      numberOfLines={1}
+                      style={styles.savedRowValue}
+                      testID="manual-saved-merchant"
+                    >
+                      {lastSavedManualExpense.merchant}
+                    </Text>
+                  </View>
+
+                  <View style={styles.hairlineDivider} />
+
+                  <View style={styles.savedDetailRow}>
+                    <Text style={styles.savedRowLabel}>Tanggal</Text>
+                    <Text
+                      style={styles.savedRowDate}
+                      testID="manual-saved-date"
+                    >
+                      {formatIndonesianDate(lastSavedManualExpense.spent_on)}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+            ) : null}
+
             <View
               style={[
                 styles.card,
@@ -179,7 +272,23 @@ export function HomeScreen({
             </View>
           </>
         )}
-      </View>
+      </ScrollView>
+
+      {showFloatingManualCta ? (
+        <Pressable
+          accessibilityLabel="Catat pengeluaran manual"
+          accessibilityRole="button"
+          onPress={onOpenManualExpense}
+          style={({ pressed }) => [
+            styles.floatingCta,
+            { bottom: insets.bottom + spacing.lg },
+            pressed ? styles.floatingCtaPressed : undefined,
+          ]}
+          testID="home-manual-expense-fab"
+        >
+          <Text style={styles.floatingCtaText}>+ Catat manual</Text>
+        </Pressable>
+      ) : null}
     </SafeAreaView>
   );
 }
@@ -197,10 +306,11 @@ const styles = StyleSheet.create({
     paddingTop: spacing.md,
     paddingBottom: spacing.sm,
   },
-  container: {
-    flex: 1,
+  scrollContent: {
+    flexGrow: 1,
     paddingTop: spacing.xs,
     paddingHorizontal: layout.screenMargin,
+    paddingBottom: layout.scrollBottomClearance,
   },
   title: {
     ...typography.screenTitle,
@@ -225,6 +335,95 @@ const styles = StyleSheet.create({
     ...typography.body,
     color: colors.textSecondary,
     marginBottom: spacing.xl,
+  },
+  savedManualCard: {
+    borderRadius: radii.card,
+    borderWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
+    backgroundColor: colors.surface,
+    padding: spacing.lg,
+    marginBottom: spacing.md,
+  },
+  savedHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing.sm,
+  },
+  pillHealthy: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    borderRadius: radii.pill,
+    backgroundColor: colors.accentSubtle,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+  },
+  healthyDot: {
+    width: spacing.sm,
+    height: spacing.sm,
+    borderRadius: radii.pill,
+    backgroundColor: colors.healthySolid,
+  },
+  pillHealthyText: {
+    ...typography.caption,
+    color: colors.accentText,
+  },
+  dismissButton: {
+    minHeight: layout.touchMin,
+    minWidth: layout.touchMin,
+    paddingHorizontal: spacing.md,
+    borderRadius: radii.control,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dismissButtonPressed: {
+    backgroundColor: colors.surfaceSubtle,
+  },
+  dismissButtonText: {
+    ...typography.bodyStrong,
+    color: colors.textSecondary,
+  },
+  savedTitle: {
+    ...typography.sectionTitle,
+    color: colors.textPrimary,
+    marginBottom: spacing.xs,
+  },
+  savedAmount: {
+    ...typography.heroAmount,
+    color: colors.textPrimary,
+    marginBottom: spacing.md,
+  },
+  savedDetailList: {
+    borderTopWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
+  },
+  savedDetailRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  hairlineDivider: {
+    height: layout.hairline,
+    backgroundColor: colors.borderSubtle,
+  },
+  savedRowLabel: {
+    ...typography.label,
+    color: colors.textSecondary,
+  },
+  savedRowValue: {
+    ...typography.bodyStrong,
+    color: colors.textPrimary,
+    flexShrink: 1,
+    textAlign: 'right',
+  },
+  savedRowDate: {
+    ...typography.bodyStrong,
+    ...tabularNumsStyle,
+    color: colors.textPrimary,
   },
   card: {
     borderRadius: radii.card,
@@ -319,6 +518,24 @@ const styles = StyleSheet.create({
     backgroundColor: colors.dangerPressed,
   },
   dangerButtonText: {
+    ...typography.bodyStrong,
+    color: colors.textInverse,
+  },
+  floatingCta: {
+    position: 'absolute',
+    right: layout.screenMargin,
+    minHeight: layout.buttonHeight,
+    borderRadius: radii.pill,
+    backgroundColor: colors.accentPrimary,
+    paddingHorizontal: spacing.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...elevation.floating,
+  },
+  floatingCtaPressed: {
+    backgroundColor: colors.accentPressed,
+  },
+  floatingCtaText: {
     ...typography.bodyStrong,
     color: colors.textInverse,
   },

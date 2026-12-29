@@ -91,6 +91,14 @@ export const typography = {
     letterSpacing: -0.8,
     fontVariant: ['tabular-nums'],
   },
+  inputAmount: {
+    fontFamily: fontFamily.bold,
+    fontSize: 28,
+    lineHeight: 34,
+    fontWeight: '700',
+    letterSpacing: -0.6,
+    fontVariant: ['tabular-nums'],
+  },
   screenTitle: {
     fontFamily: fontFamily.bold,
     fontSize: 22,
@@ -164,8 +172,13 @@ export const layout = {
   screenMargin: 16,
   touchMin: 48,
   buttonHeight: 52,
+  inputHeight: 52,
+  amountInputHeight: 60,
   listRowMinHeight: 60,
   hairline: 1,
+  borderError: 1.5,
+  borderFocus: 2,
+  scrollBottomClearance: 96,
 } as const;
 
 export const elevation = {
@@ -174,6 +187,13 @@ export const elevation = {
     shadowOpacity: 0,
   },
   sheet: {
+    elevation: 3,
+    shadowColor: lightColors.textPrimary,
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  floating: {
     elevation: 3,
     shadowColor: lightColors.textPrimary,
     shadowOpacity: 0.08,

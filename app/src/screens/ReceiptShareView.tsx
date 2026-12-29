@@ -31,7 +31,10 @@ export interface ReceiptShareViewProps {
   readonly onCancelDuplicate: (flowId: number) => void;
   readonly onRetry: (flowId: number) => void;
   readonly onDismiss: () => void;
-  readonly onManualInputPress?: (reason: ManualFallbackReason) => void;
+  readonly onManualInputPress?: (
+    reason: ManualFallbackReason,
+    message?: string
+  ) => void;
 }
 
 function ActionButton({
@@ -275,7 +278,7 @@ export function ReceiptShareView({
       return (
         <View style={styles.sheet} testID="receipt-manual-fallback">
           <View style={styles.bannerInfo}>
-            <Text style={styles.bannerInfoLabel}>Isi manual</Text>
+            <Text style={styles.bannerInfoLabel}>Perlu diisi manual</Text>
             <Text
               style={styles.bannerInfoText}
               testID="manual-fallback-message"
@@ -294,9 +297,9 @@ export function ReceiptShareView({
             {onManualInputPress ? (
               <ActionButton
                 disabled={buttonsDisabled}
-                label="Buka form manual"
+                label="Isi manual"
                 variant="primary"
-                onPress={() => onManualInputPress(state.reason)}
+                onPress={() => onManualInputPress(state.reason, state.message)}
                 testID="manual-fallback-open-button"
               />
             ) : null}

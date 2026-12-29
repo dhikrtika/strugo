@@ -5,6 +5,7 @@ import {
   isValidCalendarDate,
   isValidStrictIsoTimestamp,
   parseStrictIsoTimestampMs,
+  shiftCalendarDate,
 } from './date';
 
 describe('date and Rupiah utilities', () => {
@@ -83,6 +84,16 @@ describe('date and Rupiah utilities', () => {
         false
       );
       expect(parseStrictIsoTimestampMs('2027-01-01T00:00:00')).toBeNull();
+    });
+  });
+
+  describe('shiftCalendarDate', () => {
+    it('shifts YYYY-MM-DD across month, leap-year, and year boundaries without UTC drift', () => {
+      expect(shiftCalendarDate('2026-12-29', -1)).toBe('2026-12-28');
+      expect(shiftCalendarDate('2026-03-01', -1)).toBe('2026-02-28');
+      expect(shiftCalendarDate('2024-03-01', -1)).toBe('2024-02-29');
+      expect(shiftCalendarDate('2026-01-01', -1)).toBe('2025-12-31');
+      expect(shiftCalendarDate('2026-12-31', 1)).toBe('2027-01-01');
     });
   });
 

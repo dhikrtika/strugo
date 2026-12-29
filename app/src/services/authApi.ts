@@ -170,6 +170,14 @@ export async function loginWithGoogle({
       };
     }
 
+    if (response.redirected === true) {
+      return {
+        kind: 'server_error',
+        status: response.status,
+        message: DEFAULT_SERVER_ERROR_MESSAGE,
+      };
+    }
+
     const bodyResult = await readResponseJsonWithAbort(
       response,
       abortScope.signal
@@ -276,6 +284,14 @@ export async function logoutSession({
       return {
         kind: 'network_error',
         message: DEFAULT_NETWORK_ERROR_MESSAGE,
+      };
+    }
+
+    if (response.redirected === true) {
+      return {
+        kind: 'server_error',
+        status: response.status,
+        message: DEFAULT_LOGOUT_SERVER_ERROR_MESSAGE,
       };
     }
 

@@ -75,6 +75,63 @@ describe('env config', () => {
     });
   });
 
+  it('accepts http URLs in dev builds and rejects http URLs in release builds', () => {
+    expect(parseApiUrl('http://10.0.2.2:8000', { allowHttp: true })).toBe(
+      'http://10.0.2.2:8000'
+    );
+    expect(
+      parseApiUrl('https://api.strugo.example/', { allowHttp: true })
+    ).toBe('https://api.strugo.example');
+    expect(
+      parseApiUrl('https://api.strugo.example/', { allowHttp: false })
+    ).toBe('https://api.strugo.example');
+
+    expect(() =>
+      parseApiUrl('http://10.0.2.2:8000', { allowHttp: false })
+    ).toThrow(EnvConfigError);
+    expect(() =>
+      parseApiUrl('http://10.0.2.2:8000', { allowHttp: false })
+    ).toThrow(/https:\/\//i);
+
+    expect(() =>
+      getEnv('http://10.0.2.2:8000', undefined, { allowHttp: false })
+    ).toThrow(EnvConfigError);
+
+    const releaseHttpResult = resolveEnv('http://10.0.2.2:8000', undefined, {
+      allowHttp: false,
+    });
+    expect(releaseHttpResult.ok).toBe(false);
+    if (!releaseHttpResult.ok) {
+      expect(releaseHttpResult.error).toMatch(/https:\/\//i);
+    }
+
+    const releaseHttpsResult = resolveEnv(
+      'https://api.strugo.example/',
+      undefined,
+      { allowHttp: false }
+    );
+    expect(releaseHttpsResult).toEqual({
+      ok: true,
+      env: { apiUrl: 'https://api.strugo.example' },
+    });
+
+    // Verify default behavior follows the global __DEV__ flag.
+    const globalWithDev = globalThis as { __DEV__?: boolean };
+    const previousDev = globalWithDev.__DEV__;
+    try {
+      globalWithDev.__DEV__ = true;
+      expect(parseApiUrl('http://10.0.2.2:8000')).toBe('http://10.0.2.2:8000');
+
+      globalWithDev.__DEV__ = false;
+      expect(() => parseApiUrl('http://10.0.2.2:8000')).toThrow(EnvConfigError);
+      expect(parseApiUrl('https://api.strugo.example')).toBe(
+        'https://api.strugo.example'
+      );
+    } finally {
+      globalWithDev.__DEV__ = previousDev;
+    }
+  });
+
   it('returns structured results via resolveEnv', () => {
     process.env.EXPO_PUBLIC_API_URL = 'http://localhost:8000';
     delete process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;

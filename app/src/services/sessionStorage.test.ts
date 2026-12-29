@@ -7,6 +7,7 @@ import {
   SESSION_STORAGE_KEY,
   type AuthSession,
   type SecureStoreAdapter,
+  type SecureStoreWriteOptions,
 } from './sessionStorage';
 
 const FAKE_SESSION: AuthSession = {
@@ -15,19 +16,30 @@ const FAKE_SESSION: AuthSession = {
 };
 
 function createMemoryStore(
-  initialValue: string | null = null
+  initialValue: string | null = null,
+  extra: Pick<SecureStoreAdapter, 'WHEN_UNLOCKED_THIS_DEVICE_ONLY'> = {}
 ): SecureStoreAdapter & {
   readonly getItemAsync: jest.Mock<Promise<string | null>, [string]>;
-  readonly setItemAsync: jest.Mock<Promise<void>, [string, string]>;
+  readonly setItemAsync: jest.Mock<
+    Promise<void>,
+    [string, string, SecureStoreWriteOptions?]
+  >;
   readonly deleteItemAsync: jest.Mock<Promise<void>, [string]>;
 } {
   let storedValue = initialValue;
 
   return {
+    ...extra,
     getItemAsync: jest.fn(async (_key: string) => storedValue),
-    setItemAsync: jest.fn(async (_key: string, value: string) => {
-      storedValue = value;
-    }),
+    setItemAsync: jest.fn(
+      async (
+        _key: string,
+        value: string,
+        _options?: SecureStoreWriteOptions
+      ) => {
+        storedValue = value;
+      }
+    ),
     deleteItemAsync: jest.fn(async (_key: string) => {
       storedValue = null;
     }),
@@ -229,13 +241,46 @@ describe('sessionStorage', () => {
     );
   });
 
-  it('returns false without throwing when clearSession() fails on both attempts', async () => {
-    const store = createMemoryStore(JSON.stringify(FAKE_SESSION));
+  it('passes WHEN_UNLOCKED_THIS_DEVICE_ONLY keychainAccessible option when available on the store', async () => {
+    const store = createMemoryStore(null, {
+      WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
+    });
+
+    await saveSession(FAKE_SESSION, store);
+    expect(store.setItemAsync).toHaveBeenCalledWith(
+      SESSION_STORAGE_KEY,
+      JSON.stringify(FAKE_SESSION),
+      { keychainAccessible: 5 }
+    );
+  });
+
+  it('falls back to overwriting the key with an empty string when deleteItemAsync fails twice, and loadSession treats empty string as null', async () => {
+    const store = createMemoryStore(JSON.stringify(FAKE_SESSION), {
+      WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
+    });
     store.deleteItemAsync
       .mockRejectedValueOnce(new Error('First delete failed'))
       .mockRejectedValueOnce(new Error('Second delete failed'));
 
+    await expect(clearSession(store)).resolves.toBe(true);
+    expect(store.deleteItemAsync).toHaveBeenCalledTimes(2);
+    expect(store.setItemAsync).toHaveBeenCalledWith(SESSION_STORAGE_KEY, '', {
+      keychainAccessible: 5,
+    });
+
+    await expect(loadSession(store)).resolves.toBeNull();
+    expect(store.deleteItemAsync).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns false without throwing when both deleteItemAsync attempts and empty-string overwrite fail', async () => {
+    const store = createMemoryStore(JSON.stringify(FAKE_SESSION));
+    store.deleteItemAsync
+      .mockRejectedValueOnce(new Error('First delete failed'))
+      .mockRejectedValueOnce(new Error('Second delete failed'));
+    store.setItemAsync.mockRejectedValueOnce(new Error('Overwrite failed'));
+
     await expect(clearSession(store)).resolves.toBe(false);
     expect(store.deleteItemAsync).toHaveBeenCalledTimes(2);
+    expect(store.setItemAsync).toHaveBeenCalledWith(SESSION_STORAGE_KEY, '');
   });
 });

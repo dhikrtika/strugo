@@ -1418,4 +1418,119 @@ describe('Login & Auth Session Flow', () => {
 
     expect(screen.getByTestId('receipt-auth-required')).toBeTruthy();
   });
+
+  it('shows a warning banner with a retry button on LoginScreen when local clearSession fails on logout, and dismisses it once retry succeeds', async () => {
+    const clearStoredSession = jest
+      .fn<Promise<boolean>, []>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const logoutFetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue({
+        status: 204,
+        ok: true,
+        text: jest.fn(),
+        json: jest.fn(),
+      } as unknown as Response);
+
+    await render(
+      <StrugoApp
+        clearStoredSession={clearStoredSession}
+        getNowMs={() => FIXED_NOW_MS}
+        loadStoredSession={jest.fn().mockResolvedValue(FAKE_SESSION_A)}
+        logoutApi={(opts) =>
+          logoutSession({ ...opts, fetchImpl: logoutFetchMock })
+        }
+        signOutGoogleAccount={jest.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('home-screen')).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByTestId('logout-button'));
+    await fireEvent.press(screen.getByTestId('logout-confirm-button'));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('login-clear-storage-warning-banner')
+      ).toBeTruthy();
+    });
+
+    // Server revocation still ran despite local storage clear failure.
+    expect(logoutFetchMock).toHaveBeenCalledTimes(1);
+    expect(clearStoredSession).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('clear-storage-retry-button')).toHaveTextContent(
+      'Coba lagi'
+    );
+
+    // First retry fails again -> warning remains visible.
+    await fireEvent.press(screen.getByTestId('clear-storage-retry-button'));
+    await waitFor(() => {
+      expect(clearStoredSession).toHaveBeenCalledTimes(2);
+    });
+    expect(
+      screen.getByTestId('login-clear-storage-warning-banner')
+    ).toBeTruthy();
+
+    // Second retry succeeds -> warning banner is dismissed.
+    await fireEvent.press(screen.getByTestId('clear-storage-retry-button'));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('login-clear-storage-warning-banner')
+      ).toBeNull();
+    });
+    expect(clearStoredSession).toHaveBeenCalledTimes(3);
+  });
+
+  it('bounds waiting on a hung GoogleSignin.signOut() with a timeout so the next login proceeds instead of hanging forever', async () => {
+    const hungGoogleSignOut = jest.fn(() => new Promise<void>(() => {}));
+    const signInGoogleAccount = jest.fn().mockResolvedValue({
+      kind: 'success' as const,
+      idToken: FAKE_GOOGLE_ID_TOKEN_B,
+    });
+    const loginFetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue(createJsonResponse(200, FAKE_SESSION_B));
+
+    await render(
+      <StrugoApp
+        clearStoredSession={jest.fn().mockResolvedValue(true)}
+        getNowMs={() => FIXED_NOW_MS}
+        googleSignOutWaitTimeoutMs={30}
+        loadStoredSession={jest.fn().mockResolvedValue(FAKE_SESSION_A)}
+        loginApi={(opts) =>
+          loginWithGoogle({ ...opts, fetchImpl: loginFetchMock })
+        }
+        logoutApi={jest.fn().mockResolvedValue({ kind: 'logged_out' })}
+        saveStoredSession={jest.fn().mockResolvedValue(undefined)}
+        signInGoogleAccount={signInGoogleAccount}
+        signOutGoogleAccount={hungGoogleSignOut}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('home-screen')).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByTestId('logout-button'));
+    await fireEvent.press(screen.getByTestId('logout-confirm-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('login-screen')).toBeTruthy();
+    });
+    expect(hungGoogleSignOut).toHaveBeenCalledTimes(1);
+
+    // Start login while GoogleSignin.signOut() never resolves.
+    await fireEvent.press(screen.getByTestId('google-sign-in-button'));
+    expect(signInGoogleAccount).not.toHaveBeenCalled();
+
+    // Once the wait timeout elapses, signInGoogleAccount proceeds and login completes.
+    await waitFor(() => {
+      expect(screen.getByTestId('home-screen')).toBeTruthy();
+    });
+    expect(signInGoogleAccount).toHaveBeenCalledTimes(1);
+  });
 });

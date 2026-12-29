@@ -222,6 +222,15 @@ export async function submitReceiptText({
       };
     }
 
+    if (response.redirected === true) {
+      return {
+        kind: 'server_error',
+        status: response.status,
+        message: DEFAULT_NON_RETRYABLE_ERROR_MESSAGE,
+        retryable: false,
+      };
+    }
+
     const bodyResult = await readResponseJsonWithAbort(
       response,
       abortScope.signal

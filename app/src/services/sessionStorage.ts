@@ -14,10 +14,27 @@ export interface AuthSession {
   readonly expires_at: string;
 }
 
+export interface SecureStoreWriteOptions {
+  readonly keychainAccessible?: number;
+}
+
 export interface SecureStoreAdapter {
   readonly getItemAsync: (key: string) => Promise<string | null>;
-  readonly setItemAsync: (key: string, value: string) => Promise<void>;
+  readonly setItemAsync: (
+    key: string,
+    value: string,
+    options?: SecureStoreWriteOptions
+  ) => Promise<void>;
   readonly deleteItemAsync: (key: string) => Promise<void>;
+  readonly WHEN_UNLOCKED_THIS_DEVICE_ONLY?: number;
+}
+
+function getSecureWriteOptions(
+  store: SecureStoreAdapter
+): SecureStoreWriteOptions | undefined {
+  return store.WHEN_UNLOCKED_THIS_DEVICE_ONLY !== undefined
+    ? { keychainAccessible: store.WHEN_UNLOCKED_THIS_DEVICE_ONLY }
+    : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -71,6 +88,12 @@ function loadNativeSecureStore(): SecureStoreAdapter | null {
         getItemAsync: mod.getItemAsync,
         setItemAsync: mod.setItemAsync,
         deleteItemAsync: mod.deleteItemAsync,
+        ...(typeof mod.WHEN_UNLOCKED_THIS_DEVICE_ONLY === 'number'
+          ? {
+              WHEN_UNLOCKED_THIS_DEVICE_ONLY:
+                mod.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+            }
+          : {}),
       };
     }
     return null;
@@ -104,7 +127,6 @@ export async function loadSession(
 
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
-    await clearSession(store);
     return null;
   }
 
@@ -142,18 +164,23 @@ export async function saveSession(
     throw new Error('Secure storage is unavailable for saving the session.');
   }
 
-  await store.setItemAsync(
-    SESSION_STORAGE_KEY,
-    JSON.stringify({
-      token: validated.token,
-      expires_at: validated.expires_at,
-    })
-  );
+  const serialized = JSON.stringify({
+    token: validated.token,
+    expires_at: validated.expires_at,
+  });
+  const secureOptions = getSecureWriteOptions(store);
+
+  if (secureOptions) {
+    await store.setItemAsync(SESSION_STORAGE_KEY, serialized, secureOptions);
+  } else {
+    await store.setItemAsync(SESSION_STORAGE_KEY, serialized);
+  }
 }
 
 /**
  * Removes any persisted server session from encrypted device storage.
- * Retries once on failure and returns whether deletion succeeded.
+ * Retries deleteItemAsync once, then falls back to overwriting the key with an
+ * empty string if deletion still fails. Returns false only if both fail.
  */
 export async function clearSession(
   store: SecureStoreAdapter | null = loadNativeSecureStore()
@@ -167,9 +194,19 @@ export async function clearSession(
       await store.deleteItemAsync(SESSION_STORAGE_KEY);
       return true;
     } catch {
-      // Retry once before returning false so transient Keystore errors do not strand a session.
+      // Retry once before falling back to an empty-string overwrite.
     }
   }
 
-  return false;
+  try {
+    const secureOptions = getSecureWriteOptions(store);
+    if (secureOptions) {
+      await store.setItemAsync(SESSION_STORAGE_KEY, '', secureOptions);
+    } else {
+      await store.setItemAsync(SESSION_STORAGE_KEY, '');
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }

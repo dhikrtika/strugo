@@ -20,17 +20,21 @@ import {
 export interface LoginScreenProps {
   readonly envResult: EnvResult;
   readonly isSigningIn: boolean;
+  readonly isRetryingClearStorage?: boolean;
   readonly banner: AuthBanner | null;
   readonly authNotice?: string | null;
   readonly onSignInPress: () => void;
+  readonly onRetryClearStorage?: () => void;
 }
 
 export function LoginScreen({
   envResult,
   isSigningIn,
+  isRetryingClearStorage = false,
   banner,
   authNotice = null,
   onSignInPress,
+  onRetryClearStorage,
 }: LoginScreenProps) {
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -71,6 +75,48 @@ export function LoginScreen({
             testID="login-error-banner"
           >
             <Text style={styles.dangerBannerText}>{banner.message}</Text>
+          </View>
+        ) : null}
+
+        {banner?.kind === 'clear_storage_failed' ? (
+          <View
+            accessibilityRole="alert"
+            style={styles.dangerBanner}
+            testID="login-clear-storage-warning-banner"
+          >
+            <Text style={styles.dangerBannerLabel}>
+              Sesi lokal belum terhapus
+            </Text>
+            <Text style={styles.dangerBannerText}>{banner.message}</Text>
+            {onRetryClearStorage ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{
+                  disabled: isRetryingClearStorage,
+                  busy: isRetryingClearStorage,
+                }}
+                disabled={isRetryingClearStorage}
+                onPress={onRetryClearStorage}
+                style={({ pressed }) => [
+                  styles.dangerRetryButton,
+                  pressed || isRetryingClearStorage
+                    ? styles.dangerRetryButtonPressed
+                    : undefined,
+                ]}
+                testID="clear-storage-retry-button"
+              >
+                {isRetryingClearStorage ? (
+                  <View style={styles.loadingRow}>
+                    <ActivityIndicator color={colors.dangerText} size="small" />
+                    <Text style={styles.dangerRetryButtonText}>
+                      Menghapus...
+                    </Text>
+                  </View>
+                ) : (
+                  <Text style={styles.dangerRetryButtonText}>Coba lagi</Text>
+                )}
+              </Pressable>
+            ) : null}
           </View>
         ) : null}
 
@@ -180,6 +226,25 @@ const styles = StyleSheet.create({
   },
   dangerBannerText: {
     ...typography.body,
+    color: colors.dangerText,
+  },
+  dangerRetryButton: {
+    marginTop: spacing.md,
+    minHeight: layout.touchMin,
+    minWidth: layout.touchMin,
+    borderRadius: radii.control,
+    borderWidth: layout.hairline,
+    borderColor: colors.dangerBorder,
+    backgroundColor: colors.surface,
+    paddingHorizontal: spacing.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dangerRetryButtonPressed: {
+    backgroundColor: colors.surfaceSubtle,
+  },
+  dangerRetryButtonText: {
+    ...typography.bodyStrong,
     color: colors.dangerText,
   },
   primaryButton: {

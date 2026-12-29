@@ -355,6 +355,37 @@ describe('authApi', () => {
       }
     });
 
+    it('rejects redirected responses on POST /v1/auth/google without accepting session data', async () => {
+      const redirectedResponse = {
+        status: 200,
+        ok: true,
+        redirected: true,
+        text: jest.fn().mockResolvedValue(
+          JSON.stringify({
+            token: FAKE_SESSION_TOKEN,
+            expires_at: FAKE_EXPIRY,
+          })
+        ),
+        json: jest.fn().mockResolvedValue({
+          token: FAKE_SESSION_TOKEN,
+          expires_at: FAKE_EXPIRY,
+        }),
+      } as unknown as Response;
+
+      const fetchMock = jest
+        .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+        .mockResolvedValue(redirectedResponse);
+
+      const result = await loginWithGoogle({
+        apiUrl: FAKE_API_URL,
+        idToken: FAKE_GOOGLE_ID_TOKEN,
+        fetchImpl: fetchMock,
+      });
+
+      expect(result.kind).toBe('server_error');
+      expect(redirectedResponse.text).not.toHaveBeenCalled();
+    });
+
     it('honors external AbortSignal and returns aborted', async () => {
       const fetchMock = createAbortablePendingFetch();
       const controller = new AbortController();
@@ -494,6 +525,26 @@ describe('authApi', () => {
       });
 
       expect(result.kind).toBe('timeout');
+    });
+
+    it('rejects redirected responses on DELETE /v1/auth/session', async () => {
+      const fetchMock = jest
+        .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+        .mockResolvedValue({
+          status: 204,
+          ok: true,
+          redirected: true,
+          text: jest.fn(),
+          json: jest.fn(),
+        } as unknown as Response);
+
+      const result = await logoutSession({
+        apiUrl: FAKE_API_URL,
+        token: FAKE_SESSION_TOKEN,
+        fetchImpl: fetchMock,
+      });
+
+      expect(result.kind).toBe('server_error');
     });
 
     it('honors external AbortSignal on logout and returns aborted', async () => {

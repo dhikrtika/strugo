@@ -14,7 +14,19 @@ export class EnvConfigError extends Error {
   }
 }
 
-export function parseApiUrl(rawUrl: string | undefined): string {
+export interface ParseApiUrlOptions {
+  readonly allowHttp?: boolean;
+}
+
+function isDevBuild(): boolean {
+  return typeof __DEV__ === 'boolean' ? __DEV__ : false;
+}
+
+export function parseApiUrl(
+  rawUrl: string | undefined,
+  options: ParseApiUrlOptions = {}
+): string {
+  const allowHttp = options.allowHttp ?? isDevBuild();
   const trimmed = rawUrl?.trim() ?? '';
   if (!trimmed) {
     throw new EnvConfigError(
@@ -34,6 +46,12 @@ export function parseApiUrl(rawUrl: string | undefined): string {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new EnvConfigError(
       `EXPO_PUBLIC_API_URL harus memakai protokol http:// atau https:// (diterima: "${parsed.protocol}").`
+    );
+  }
+
+  if (parsed.protocol === 'http:' && !allowHttp) {
+    throw new EnvConfigError(
+      'EXPO_PUBLIC_API_URL wajib memakai https:// pada build rilis.'
     );
   }
 
@@ -57,9 +75,10 @@ export function getEnv(
   rawApiUrl: string | undefined = process.env.EXPO_PUBLIC_API_URL,
   rawGoogleWebClientId:
     | string
-    | undefined = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID
+    | undefined = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
+  options?: ParseApiUrlOptions
 ): AppEnv {
-  const apiUrl = parseApiUrl(rawApiUrl);
+  const apiUrl = parseApiUrl(rawApiUrl, options);
   const googleWebClientId = parseGoogleWebClientId(rawGoogleWebClientId);
 
   return {
@@ -72,12 +91,13 @@ export function resolveEnv(
   rawApiUrl: string | undefined = process.env.EXPO_PUBLIC_API_URL,
   rawGoogleWebClientId:
     | string
-    | undefined = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID
+    | undefined = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
+  options?: ParseApiUrlOptions
 ): EnvResult {
   try {
     return {
       ok: true,
-      env: getEnv(rawApiUrl, rawGoogleWebClientId),
+      env: getEnv(rawApiUrl, rawGoogleWebClientId, options),
     };
   } catch (error) {
     return {

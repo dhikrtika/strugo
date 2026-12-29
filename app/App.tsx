@@ -65,6 +65,7 @@ export interface AppProps {
   readonly createRequestId?: () => string;
   readonly getTodayLocalDate?: () => string;
   readonly requestTimeoutMs?: number;
+  readonly googleSignOutWaitTimeoutMs?: number;
   readonly onSessionExpired?: (
     message: string,
     rejectedToken?: string
@@ -88,6 +89,7 @@ export function StrugoApp({
   createRequestId,
   getTodayLocalDate,
   requestTimeoutMs,
+  googleSignOutWaitTimeoutMs,
   onSessionExpired,
   onOpenManualInput,
 }: AppProps = {}) {
@@ -126,6 +128,7 @@ export function StrugoApp({
     logoutApi,
     getNowMs,
     requestTimeoutMs,
+    googleSignOutWaitTimeoutMs,
   });
 
   const {
@@ -133,9 +136,11 @@ export function StrugoApp({
     session: authSession,
     isSigningIn,
     isSigningOut,
+    isRetryingClearStorage,
     banner: authBanner,
     signInWithGoogle,
     signOut,
+    retryClearStoredSession,
     handleSessionExpired,
   } = auth;
 
@@ -312,6 +317,10 @@ export function StrugoApp({
     void signOut();
   }, [resetReceiptFlow, signOut]);
 
+  const handleRetryClearStorage = useCallback(() => {
+    void retryClearStoredSession();
+  }, [retryClearStoredSession]);
+
   return (
     <SafeAreaProvider initialMetrics={initialWindowMetrics ?? FALLBACK_METRICS}>
       {authStatus === 'hydrating' ? (
@@ -346,7 +355,9 @@ export function StrugoApp({
           }
           banner={authBanner}
           envResult={envResult}
+          isRetryingClearStorage={isRetryingClearStorage}
           isSigningIn={isSigningIn}
+          onRetryClearStorage={handleRetryClearStorage}
           onSignInPress={handleSignInPress}
         />
       )}

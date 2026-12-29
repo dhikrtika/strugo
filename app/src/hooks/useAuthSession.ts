@@ -21,6 +21,9 @@ import {
 
 export const SESSION_EXPIRED_BANNER_MESSAGE =
   'Sesi berakhir. Masuk lagi untuk melanjutkan.';
+export const LOGOUT_CLEAR_STORAGE_WARNING_MESSAGE =
+  'Sesi di HP ini belum berhasil dihapus. Ketuk Coba lagi agar akun tidak tetap masuk di perangkat ini.';
+export const DEFAULT_GOOGLE_SIGN_OUT_WAIT_TIMEOUT_MS = 5_000;
 
 const MISSING_API_URL_MESSAGE =
   'Alamat server belum diatur. Lengkapi EXPO_PUBLIC_API_URL di berkas app/.env terlebih dahulu.';
@@ -36,6 +39,10 @@ export type AuthBanner =
     }
   | {
       readonly kind: 'session_expired';
+      readonly message: string;
+    }
+  | {
+      readonly kind: 'clear_storage_failed';
       readonly message: string;
     };
 
@@ -56,6 +63,7 @@ export interface UseAuthSessionOptions {
   readonly logoutApi?: typeof logoutSession;
   readonly getNowMs?: () => number;
   readonly requestTimeoutMs?: number;
+  readonly googleSignOutWaitTimeoutMs?: number;
 }
 
 export interface AuthSessionController {
@@ -63,10 +71,49 @@ export interface AuthSessionController {
   readonly session: AuthSession | null;
   readonly isSigningIn: boolean;
   readonly isSigningOut: boolean;
+  readonly isRetryingClearStorage: boolean;
   readonly banner: AuthBanner | null;
   readonly signInWithGoogle: () => Promise<void>;
   readonly signOut: () => Promise<void>;
+  readonly retryClearStoredSession: () => Promise<boolean>;
   readonly handleSessionExpired: (rejectedToken: string) => boolean;
+}
+
+async function waitForPromiseWithTimeout(
+  promise: Promise<unknown>,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<void> {
+  if (signal?.aborted) {
+    return;
+  }
+
+  const effectiveTimeoutMs =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : DEFAULT_GOOGLE_SIGN_OUT_WAIT_TIMEOUT_MS;
+
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  let onAbort: (() => void) | null = null;
+
+  const waitBreaker = new Promise<void>((resolve) => {
+    timeoutId = setTimeout(resolve, effectiveTimeoutMs);
+    if (signal) {
+      onAbort = () => resolve();
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+
+  try {
+    await Promise.race([promise.catch(() => undefined), waitBreaker]);
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
 }
 
 function resolveInitialState(
@@ -100,6 +147,7 @@ export function useAuthSession({
   logoutApi = logoutSession,
   getNowMs = Date.now,
   requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+  googleSignOutWaitTimeoutMs = DEFAULT_GOOGLE_SIGN_OUT_WAIT_TIMEOUT_MS,
 }: UseAuthSessionOptions): AuthSessionController {
   const initialState = resolveInitialState(initialSession, getNowMs);
 
@@ -109,12 +157,14 @@ export function useAuthSession({
   );
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
+  const [isRetryingClearStorage, setIsRetryingClearStorage] = useState(false);
   const [banner, setBanner] = useState<AuthBanner | null>(null);
 
   const sessionRef = useRef<AuthSession | null>(initialState.session);
   const signingInRef = useRef(false);
   const signingOutRef = useRef(false);
   const clearingSessionRef = useRef(false);
+  const retryingClearStorageRef = useRef(false);
   const actionRevisionRef = useRef(0);
   const loginAbortControllerRef = useRef<AbortController | null>(null);
   const storageQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -151,12 +201,14 @@ export function useAuthSession({
     [enqueueStorageOp, saveStoredSession]
   );
 
-  const safeClearStoredSession = useCallback(async () => {
-    await enqueueStorageOp(async () => {
+  const safeClearStoredSession = useCallback(async (): Promise<boolean> => {
+    return enqueueStorageOp(async () => {
       try {
-        await clearStoredSession();
+        const result = await clearStoredSession();
+        return result !== false;
       } catch {
         // Never block local sign-out or session cleanup if storage throws.
+        return false;
       }
     });
   }, [clearStoredSession, enqueueStorageOp]);
@@ -190,6 +242,7 @@ export function useAuthSession({
     signingInRef.current = false;
     signingOutRef.current = false;
     clearingSessionRef.current = false;
+    retryingClearStorageRef.current = false;
 
     const nextState = resolveInitialState(initialSession, getNowMs);
     sessionRef.current = nextState.session;
@@ -197,6 +250,7 @@ export function useAuthSession({
     setStatus(nextState.status);
     setIsSigningIn(false);
     setIsSigningOut(false);
+    setIsRetryingClearStorage(false);
     setBanner(null);
   }, [abortInFlightLogin, getNowMs, initialSession]);
 
@@ -346,11 +400,11 @@ export function useAuthSession({
     try {
       const pendingGoogleSignOut = googleSignOutPromiseRef.current;
       if (pendingGoogleSignOut) {
-        try {
-          await pendingGoogleSignOut;
-        } catch {
-          // Never block sign-in if a previous Google SDK sign-out rejected.
-        }
+        await waitForPromiseWithTimeout(
+          pendingGoogleSignOut,
+          googleSignOutWaitTimeoutMs,
+          loginController.signal
+        );
       }
 
       if (!mountedRef.current || actionRevisionRef.current !== actionRevision) {
@@ -451,6 +505,7 @@ export function useAuthSession({
     apiUrl,
     enqueueSaveStoredSession,
     getNowMs,
+    googleSignOutWaitTimeoutMs,
     googleWebClientId,
     loginApi,
     requestTimeoutMs,
@@ -482,7 +537,7 @@ export function useAuthSession({
     try {
       // Wipe local storage FIRST so force-closing the app during a slow server
       // logout can never log the user back in on reopen.
-      await safeClearStoredSession();
+      const didClearLocalStorage = await safeClearStoredSession();
 
       if (!mountedRef.current || actionRevisionRef.current !== actionRevision) {
         return;
@@ -492,7 +547,14 @@ export function useAuthSession({
       signingOutRef.current = false;
       sessionRef.current = null;
       setSession(null);
-      setBanner(null);
+      setBanner(
+        didClearLocalStorage
+          ? null
+          : {
+              kind: 'clear_storage_failed',
+              message: LOGOUT_CLEAR_STORAGE_WARNING_MESSAGE,
+            }
+      );
       setIsSigningOut(false);
       setStatus('signed_out');
 
@@ -546,14 +608,52 @@ export function useAuthSession({
     signOutGoogleAccount,
   ]);
 
+  const retryClearStoredSession = useCallback(async (): Promise<boolean> => {
+    if (
+      retryingClearStorageRef.current ||
+      signingInRef.current ||
+      clearingSessionRef.current
+    ) {
+      return false;
+    }
+
+    retryingClearStorageRef.current = true;
+    const actionRevision = actionRevisionRef.current;
+
+    if (mountedRef.current) {
+      setIsRetryingClearStorage(true);
+    }
+
+    try {
+      const cleared = await safeClearStoredSession();
+      if (
+        cleared &&
+        mountedRef.current &&
+        actionRevisionRef.current === actionRevision
+      ) {
+        setBanner((prev) =>
+          prev?.kind === 'clear_storage_failed' ? null : prev
+        );
+      }
+      return cleared;
+    } finally {
+      retryingClearStorageRef.current = false;
+      if (mountedRef.current) {
+        setIsRetryingClearStorage(false);
+      }
+    }
+  }, [safeClearStoredSession]);
+
   return {
     status,
     session,
     isSigningIn,
     isSigningOut,
+    isRetryingClearStorage,
     banner,
     signInWithGoogle,
     signOut,
+    retryClearStoredSession,
     handleSessionExpired,
   };
 }

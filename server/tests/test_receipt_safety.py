@@ -144,9 +144,63 @@ def test_purchase_and_payment_are_both_required(text):
     assert not read_receipt(text).is_clear
 
 
-def test_confirmed_transfer_with_recipient():
-    result = read_receipt("Transfer Berhasil\nPenerima: Rani\nNominal transfer Rp25.000")
+@pytest.mark.parametrize("detail", [
+    "Merchant: Langit Cerah", "Penerima: Langit Cerah", "Toko: Langit Cerah",
+    "Merchant\nLangit Cerah", "Langit Cerah", "BCA", "Metode pembayaran: GoPay", "",
+    "Merchant: Langit QRIS", "No. Ref\nQRIS", "Promo QRIS", "Hubungi layanan QRIS",
+    "Item: QRIS", "Terima kasih\nQRIS", "QRIS", "Sumber dana: QRIS",
+    "Terima kasih\nPembayaran QRIS Berhasil", "Terima kasih\nMetode pembayaran: QRIS",
+])
+def test_only_a_shop_or_actual_qris_payment_can_save(detail):
+    text = f"Pembayaran berhasil\nTotal Rp25.000\n{detail}"
+    assert not read_receipt(text).is_clear
+
+
+@pytest.mark.parametrize("text, shop", [
+    ("Pembayaran QRIS berhasil\nMerchant: Langit Cerah", "Langit Cerah"),
+    ("Pembayaran QRIS berhasil", None),
+    ("Bukti Pembayaran QRIS\nLunas", None),
+    ("Pembayaran berhasil\nMetode Pembayaran\nQRIS", None),
+    ("Payment successful\nPayment method: QRIS\nMerchant: 茶 🌙", "茶 🌙"),
+    ("Pembayaran berhasil\nMerchant: Langit Cerah\nQRIS Rp25.000", "Langit Cerah"),
+    ("Pembayaran berhasil\nWarung Pagi\nBayar pakai GoPay", "Warung Pagi"),
+    ("Pembayaran berhasil\nSalon Pagi", "Salon Pagi"),
+    ("Pembayaran berhasil\nMerchant: Kursus Musik", "Kursus Musik"),
+    ("Transfer berhasil\nPenerima: Bengkel Pagi", "Bengkel Pagi"),
+    ("Pembayaran berhasil\nMerchant: Indomaret", "Indomaret"),
+])
+def test_shop_or_qris_payment_can_save(text, shop):
+    result = read_receipt(f"{text}\nTotal Rp25.000")
     assert result.is_clear
+    assert (result.amount, result.merchant) == (25000, shop)
+
+
+@pytest.mark.parametrize("method", ["Bayar pakai QRIS", "Bayar QRIS", "Metode pembayaran: QRIS"])
+def test_explicit_qris_method_after_total(method):
+    assert read_receipt(f"Pembayaran berhasil\nTotal Rp25.000\n{method}").is_clear
+
+
+@pytest.mark.parametrize("name", [
+    "GO-PAY", "VA Shopee-Pay", "Link-Aja", "Grab-Pay", "VA AstraPay", "iSaku",
+    "e-Toll", "JakLingko", "KMT", "DOKU Wallet", "Atome", "AdaKami", "JULO",
+    "Kredit Pintar", "Easycash", "Danacita", "Go.Pay", "Shopee.Pay", "Link.Aja",
+    "Grab.Pay", "Astra Pay", "i Saku", "e.Toll", "Tap.Cash", "Jak.Card", "e.Money",
+])
+def test_wallet_or_loan_name_blocks_even_qris(name):
+    for label in ("", "Merchant: ", "Penerima: ", "Merchant\n"):
+        text = f"Pembayaran QRIS berhasil\n{label}{name}\nTotal Rp25.000"
+        assert not read_receipt(text).is_clear
+    assert not read_receipt(f"Pembayaran QRIS berhasil\nToko {name}\nTotal Rp25.000").is_clear
+
+
+def test_cash_and_change_cannot_turn_a_wallet_into_a_shop():
+    text = "Pembayaran QRIS berhasil\nGO-PAY\nTotal Rp25.000\nTunai 30.000\nKembali 5.000"
+    assert not read_receipt(text).is_clear
+
+
+def test_confirmed_transfer_to_a_person_needs_review():
+    result = read_receipt("Transfer Berhasil\nPenerima: Rani\nNominal transfer Rp25.000")
+    assert not result.is_clear
     assert (result.amount, result.merchant) == (25000, "Rani")
 
 

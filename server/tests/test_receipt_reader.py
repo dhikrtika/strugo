@@ -116,7 +116,8 @@ def test_long_input(chunk):
 def test_private_text(caplog, capsys):
     text = "No. Ref contoh-rahasia\nTotal Rp500\nLunas"
     assert not read_pair(text).is_clear
-    result = read_pair("Bukti Pembayaran\n" + text)
+    assert not read_pair("Bukti Pembayaran\n" + text).is_clear
+    result = read_pair("Bukti Pembayaran QRIS\n" + text)
     assert asdict(result) == {"amount": 500, "merchant": None, "spent_on": None, "is_clear": True}
     assert not caplog.records
     assert capsys.readouterr() == ("", "")
@@ -834,7 +835,7 @@ def test_payment_proof(proof):
     text = "Total Rp40.000\n" + proof
     result = read_receipt(text)
     assert result.amount == 40000
-    assert result.is_clear == (proof in ("Payment completed", "Tunai 50000\nKembali 10000"))
+    assert not result.is_clear
     assert read_receipt("Toko Biru\n" + text).is_clear
 
 
@@ -1048,7 +1049,8 @@ def test_is_clear_on_valid_receipt_and_unknown_line():
 
 
 @pytest.mark.parametrize("text, amount, clear", [
-    ("STRUK PENJUALAN\nTotal 38.000\nKartu 1234\nAPPROVED", 38000, True),
+    ("STRUK PENJUALAN\nTotal 38.000\nKartu 1234\nAPPROVED", 38000, False),
+    ("Kedai Pagi\nSTRUK PENJUALAN\nTotal 38.000\nKartu 1234\nAPPROVED", 38000, True),
     ("TRANSAKSI BERHASIL\nKartu 7842\nTotal Rp78.000", 78000, False),
     ("Toko Pita\nTOTAL 80.000\nQRIS 40.000\nBCA 40.000\nLUNAS", 80000, True),
     ("Buku Biru\nTotal 75.000\nQRIS 30.000\nMandiri 45.000\nLunas", 75000, False),
@@ -1106,15 +1108,23 @@ def test_blocked_and_obfuscated_receipts_never_clear(text):
      date(2026, 11, 30)),
     ("Pembayaran QRIS berhasil\nMerchant: Roti Bulat\n29 Sep 2026 • 18.45 WIB\nTotal Rp24.000",
      date(2026, 9, 29)),
-    ("Pembayaran Berhasil\nTanggal Transaksi: 29 Nov 2026 18.45 WIB\nTotal Rp18.500",
-     date(2026, 11, 29)),
-    ("Pembayaran Berhasil\nMinggu, 29 November 2026 18:45 WIB\nTotal Rp18.500",
-     date(2026, 11, 29)),
 ])
 def test_new_date_formats_are_clear(text, expected_day):
     result = read_receipt(text)
     assert result.is_clear is True
     assert result.spent_on == expected_day
+
+
+@pytest.mark.parametrize("stamp", [
+    "Tanggal Transaksi: 29 Nov 2026 18.45 WIB", "Minggu, 29 November 2026 18:45 WIB",
+])
+def test_date_without_a_shop_needs_qris(stamp):
+    details = f"{stamp}\nTotal Rp18.500"
+    payment = read_receipt("Pembayaran Berhasil\n" + details)
+    qris = read_receipt("Pembayaran QRIS Berhasil\n" + details)
+    assert payment.spent_on == qris.spent_on == date(2026, 11, 29)
+    assert not payment.is_clear
+    assert qris.is_clear
 
 
 @pytest.mark.parametrize("text", [
@@ -1138,7 +1148,10 @@ def test_unparsed_or_conflicting_date_is_never_clear(text):
     "Pembayaran berhasil\nNama Driver NIPAH\nTotal dibayar Rp32.000",
 ])
 def test_known_person_detail_keeps_clear_without_merchant(text):
-    result = read_receipt(text)
+    without_shop = read_receipt(text)
+    assert not without_shop.is_clear
+    assert without_shop.merchant is None
+    result = read_receipt("Bukti Pembayaran QRIS\n" + text)
     assert result.is_clear is True
     assert result.merchant is None
 
@@ -1216,5 +1229,6 @@ def test_unlabelled_name_needs_purchase_evidence():
     assert unknown.merchant is None
     clear_shop = read_receipt("Warung Pagi\nLunas\nTotal Rp75.000")
     assert clear_shop.is_clear is True
-    clear_label = read_receipt("Berhasil\nMerchant: Iuran Bulanan\nTotal Rp75.000")
-    assert clear_label.is_clear is True
+    labelled = read_receipt("Berhasil\nMerchant: Iuran Bulanan\nTotal Rp75.000")
+    assert not labelled.is_clear
+    assert labelled.merchant == "Iuran Bulanan"

@@ -45,7 +45,8 @@ SUCCESS = rx(
 BLOCKED = rx(
     r"\b(?:konfirmasi|masukkan pin|geser untuk bayar|lanjutkan pembayaran|bayar sekarang|pay now|payment required|"
     r"dp|uang muka|down payment|cicilan|angsuran|install?ment|"
-    r"\w*pay[ -]?later|kredivo|akulaku|indodana|home ?credit|kasbon|tenor|s?pinjam\w*|loan|dana tunai|"
+    r"\w*pay[ .-]?later|kredivo|akulaku|indodana|home ?credit|kasbon|tenor|s?pinjam\w*|loan|dana tunai|"
+    r"atome|ada[ .-]?kami|julo|kredit[ .-]?pintar|easy[ .-]?cash|dana[ .-]?cita|"
     r"pembatalan|kembali dana|koreksi kredit|batas pembayaran|payment deadline|nota sementara|proforma|"
     r"isi ulang|(?:tambah|penambahan) saldo|(?:tarik|penarikan) (?:saldo|dana)|cash ?out|withdrawal|"
     r"terima (?:uang|dana|transfer|pembayaran)|(?:dana|transfer|pembayaran|uang|qris) diterima|saldo (?:masuk|bertambah)|"
@@ -64,7 +65,7 @@ ADVICE = rx(
 SHOP = rx(
     r"\b(?:warung|kedai|toko|kopi|coffee|kafe|kantin|kios|bakmi|bakso|soto|bubur|mie|mi ayam|"
     r"rumah makan|angkringan|mart|apotek|laundry|bakery|fotokopi|warteg|depot|parkir|parking|spbu|tea house|indomaret|alfamart|familymart|"
-    r"super indo|pertamina|solaria|marugame udon|yoshinoya|goride|transjakarta|martabak)\b")
+    r"super indo|pertamina|solaria|marugame udon|yoshinoya|goride|transjakarta|martabak|bengkel|salon|kursus)\b")
 PRIVATE = rx(
     r"\b(?:barista|waiter|waitress|operator|staff?|owner|dokter|"
     r"pasien|petugas|pelayan|pramuniaga|cashier|passenger|from|paid by|(?:no\.?|nomor) ?hp|telp|phone|pemesan|"
@@ -74,15 +75,15 @@ PRIVATE = rx(
     r"penerima|nama\b|kartu|catatan|pesan|memo|keterangan|dari\b|sender|wa\b|penanggung jawab|"
     r"jalan\b|jln?\.?\b|ponsel|email|handphone|kontak)")
 STORED_VALUE = (
-    r"flazz|e[ -]?money|brizzi|tap[ -]?cash|jak[ -]?card|e[ -]?wallet|"
-    r"ovo|go ?pay|shopee ?pay|dana|link ?aja|grab ?pay|i\.saku|sakuku")
+    r"flazz|e[ .-]?(?:money|wallet|toll)|brizzi|tap[ .-]?cash|jak[ .-]?(?:card|lingko)|kmt|"
+    r"ovo|(?:go|shopee|grab|astra)[ .-]?pay|dana|link[ .-]?aja|i[ .-]?saku|sakuku|doku(?:[ .-]?wallet)?")
 WALLET_OR_CARD = rx(rf"\b(?:{STORED_VALUE})\b")
 METHODS = (
     r"qris|kartu(?: debit| kredit)?|(?:debit|credit) card|debit(?: bca)?|"
     rf"ovo (?:cash|points)|{STORED_VALUE}|bca|mandiri|bri|bni|seabank")
 TENDER = rx(
     rf"(?:(?:di)?bayar (?:dengan |via |pakai |menggunakan )?|paid (?:with |by )?)?"
-    rf"(?:{METHODS})(?=$|[ :=–—]|rp|idr)[ :=–—]*(.*)")
+    rf"({METHODS})(?=$|[ :=–—]|rp|idr)[ :=–—]*(.*)")
 RIDE = rx(r"grab(?:bike)?(?: receipt)?|gojek|goride|trip summary")
 HEADER = rx(
     r"tokopedia|shopee|gojek|gofood|grab(?:food|bike|pay)?(?: receipt)?|shopeefood|bca mobile|brimo|m-bca|livin' mandiri|"
@@ -104,7 +105,8 @@ LABELS = {
     "unit": r"harga satuan",
     "tx": r"(?:tanggal|tgl\.?) (?:transaksi|pembayaran|pesanan)|waktu transaksi|(?:transaction|payment) date",
     "date": r"(?:info )?(?:tanggal|tgl\.?|waktu)|date|time",
-    "method": r"metode pembayaran|payment method|sumber dana",
+    "method": r"metode pembayaran|payment method",
+    "source": r"sumber dana",
     "cashback": r"(?:bonus )?cashback",
     "balance": r"(?:sisa |your )?(?:saldo|balance)(?: (?:awal|akhir|tersisa|kamu))?|"
                r"(?:jumlah )?poin(?: anda)?|koin(?: shopee(?: didapat)?)?|(?:kamu )?hemat|(?:limit|batas) harian",
@@ -127,7 +129,7 @@ LABELS = {
 LABEL_PATTERN = "|".join(f"(?P<{kind}>{word})" for kind, word in LABELS.items())
 LABEL = rx(rf"(?:{LABEL_PATTERN})(?=$|[ :=–—]|(?:rp|idr)\.? *\d)")
 AMOUNTS = {"total", "paid", "payment", "plain", "count", "nominal", "subtotal", "unit",
-           "cash", "change", "tender", "remaining"}
+           "cash", "change", "tender", "qris", "remaining"}
 
 
 def parse_amount(value):
@@ -184,7 +186,7 @@ def classify(line):
     if HEADER.fullmatch(line):
         return "header", line
     if match := TENDER.fullmatch(line):
-        return "tender", match[1]
+        return ("qris" if match[1].lower() == "qris" else "tender"), match[2]
     if match := LABEL.match(line):
         return match.lastgroup, line[match.end():].lstrip(" :=–—")
     if PRIVATE.match(re.sub("^nama ", "", line, flags=re.I)):
@@ -204,7 +206,7 @@ def pair_columns(lines):
     index = 0
     while index < len(rows):
         kind, value = rows[index]
-        if kind == "tender" and not value and (index + 1 == len(rows) or rows[index + 1][0] != "plain"):
+        if kind in ("tender", "qris") and not value and (index + 1 == len(rows) or rows[index + 1][0] != "plain"):
             kind, value = "header", lines[index]
         if value:
             yield kind, value
@@ -212,6 +214,8 @@ def pair_columns(lines):
         else:
             start = index
             while index < len(rows) and not rows[index][1]:
+                if index > start and rows[index][0] == "qris" and rows[start][0] == "method":
+                    break
                 index += 1
             end = index + (index - start)
             if end > len(rows):
@@ -274,7 +278,7 @@ def known_detail(kind, value):
         return bool(re.fullmatch(
             r"(?:nama )?(?:kasir|driver|pembayar|pemilik rekening|pengguna|mitra pengemudi|atas nama|diantar oleh)"
             r":? [a-z][a-z .'-]*", value, re.I))
-    if kind == "method":
+    if kind in ("method", "source"):
         return bool(re.fullmatch(rf"(?:saldo )?(?:{METHODS}|tunai|cash|saldo|card)", value, re.I))
     if kind == "reference":
         return bool(re.fullmatch(r"[\w-]+", value) and not CURRENCY.search(value) and not DATE_HINT.search(value))
@@ -286,18 +290,40 @@ def known_detail(kind, value):
         "header", "success", "merchant", "recipient", "shop", "item", "tx", "date", "other_date"}
 
 
-def has_purchase(rows, lines):
+def has_qris_payment(rows):
+    before_amount = True
+    for kind, value in rows:
+        text = value.lower()
+        if kind == "header" and text == "terima kasih":
+            return False
+        if kind == "qris" or (kind == "method" and text == "qris"):
+            return True
+        # A bare QRIS below the total may just be a footer.
+        if kind == "header" and "qris" in text:
+            if before_amount or text.startswith(("bayar ", "dibayar ", "paid ")):
+                return True
+        if kind == "success" and "qris" in text:
+            return True
+        if kind in AMOUNTS:
+            before_amount = False
+    return False
+
+
+def has_purchase(rows, lines, name):
     kinds = {kind for kind, _ in rows}
+    shop = bool(name and SHOP.search(name))
     if any(re.search(r"\btransfer\b", line, re.I) for line in lines):
         success = any(kind == "success" and "transfer" in value.lower() for kind, value in rows)
-        return success and bool(kinds & {"recipient", "merchant"})
+        return shop and success and bool(kinds & {"recipient", "merchant"})
     if "recipient" in kinds:
-        return any(kind == "recipient" and SHOP.search(value) for kind, value in rows)
-    if kinds & {"merchant", "shop"} or {"cash", "change"} <= kinds:
+        return shop
+    if not shop and not has_qris_payment(rows):
+        return False
+    if name:
         return True
     if any(WALLET_OR_CARD.fullmatch(line) for line in lines):
         return False
-    return any(kind in ("success", "header") and re.search(
+    return {"cash", "change"} <= kinds or any(kind in ("success", "header") and re.search(
         r"\b(?:pembayaran|payment|qris|penjualan)\b", value, re.I) for kind, value in rows)
 
 
@@ -344,13 +370,13 @@ def read_numbers(rows):
                 return None
             if kind == "plain" and (not CURRENCY.match(value) or previous == "unknown"):
                 return None
-            if kind == "tender" and not (CURRENCY.match(value) or GROUPED.search(value)):
+            if kind in ("tender", "qris") and not (CURRENCY.match(value) or GROUPED.search(value)):
                 return None
             if kind == "count" and not CURRENCY.match(value):
                 kind = "quantity"
             if kind == "nominal" and not (CURRENCY.match(value) or GROUPED.search(value)):
                 kind = "base"
-            key = {"paid": "total", "count": "nominal", "payment": "tender"}.get(kind, kind)
+            key = {"paid": "total", "count": "nominal", "payment": "tender", "qris": "tender"}.get(kind, kind)
             numbers[key].append(amount)
         previous = kind
     return numbers
@@ -381,7 +407,7 @@ def read_payment(rows):
     kinds = {kind for kind, _ in rows}
     cash, change, tenders = numbers["cash"], numbers["change"], numbers["tender"]
     proof = bool(kinds & {"success", "paid"} or (cash and change))
-    if (not proof and "tender" not in kinds) or (numbers["unit"] and not numbers["quantity"]):
+    if (not proof and not kinds & {"tender", "qris"}) or (numbers["unit"] and not numbers["quantity"]):
         return None, False
     if numbers["plain"] and (len(numbers["plain"]) > 1 or numbers["total"] or numbers["nominal"] or tenders):
         return None, False
@@ -407,6 +433,6 @@ def read_receipt(text: str) -> Receipt:
     day, date_clear = read_date(rows)
     status = " ".join(line for line in lines if not ADVICE.fullmatch(line))
     amount, paid = (None, False) if BLOCKED.search(status) else read_payment(rows)
-    clear = bool(paid and shop_clear and date_clear and has_purchase(rows, lines)
+    clear = bool(paid and shop_clear and date_clear and has_purchase(rows, lines, name)
                  and all(known_detail(kind, value) for kind, value in rows))
     return Receipt(amount, name[:100].rstrip() if name else None, day, clear)

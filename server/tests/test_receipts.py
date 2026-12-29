@@ -175,14 +175,14 @@ def test_save_after_failed_commit(db, headers, observer, next_user):
         # A shared lock permits INSERT but prevents COMMIT.
         observer.execute("BEGIN")
         observer.execute("SELECT count(*) FROM expenses").fetchone()
-        failed = send(headers, text="Total Rp70.001\nPembayaran Lunas")
+        failed = send(headers, text="Pembayaran QRIS Lunas\nTotal Rp70.001")
         assert failed.status_code == 500
 
     if next_user == "user-a":
-        response = send(headers, text="Total Rp70.001\nPembayaran Lunas")
+        response = send(headers, text="Pembayaran QRIS Lunas\nTotal Rp70.001")
         amount = 70001
     else:
-        response = send(other, text="Total Rp81.000\nPembayaran Lunas", request_id=str(uuid4()))
+        response = send(other, text="Pembayaran QRIS Lunas\nTotal Rp81.000", request_id=str(uuid4()))
         amount = 81000
     assert response.status_code == 201
     rows = observer.execute(
@@ -318,8 +318,8 @@ def test_newest_duplicate_includes_manual_expenses(db, headers):
 
 
 def test_two_missing_merchants_match(db, headers):
-    first = send(headers, text="Total Rp25.000\nPembayaran Lunas")
-    duplicate = send(headers, text="Total Rp25.000\nPembayaran Lunas", request_id=str(uuid4()))
+    first = send(headers, text="Pembayaran QRIS Lunas\nTotal Rp25.000")
+    duplicate = send(headers, text="Pembayaran QRIS Lunas\nTotal Rp25.000", request_id=str(uuid4()))
     assert first.status_code == 201
     assert duplicate.status_code == 409
     assert duplicate.json()["expense"] == first.json()
@@ -329,7 +329,7 @@ def test_two_missing_merchants_match(db, headers):
 @pytest.mark.parametrize("changes", [
     {"text": "WARUNG BU SARI\nTotal Rp25.001\nLunas"},
     {"text": "Warung Bu Sari\nTotal Rp25.000\nLunas"},
-    {"text": "Total Rp25.000\nPembayaran Lunas"},
+    {"text": "Pembayaran QRIS Lunas\nTotal Rp25.000"},
     {"today": "2026-12-27", "text": "WARUNG BU SARI\nTotal Rp25.000\nLunas"},
 ])
 def test_different_expense_is_saved(headers, changes):
@@ -342,7 +342,7 @@ def test_different_expense_is_saved(headers, changes):
     ("2026-12-29", "2026-12-29"),
 ])
 def test_missing_merchant_and_date_fallback(headers, printed, expected):
-    response = send(headers, text=printed + "\nTotal Rp1\nPembayaran Lunas")
+    response = send(headers, text="Pembayaran QRIS Lunas\n" + printed + "\nTotal Rp1")
     assert response.status_code == 201
     assert response.json()["merchant"] is None
     assert response.json()["spent_on"] == expected
@@ -352,6 +352,12 @@ def test_missing_merchant_and_date_fallback(headers, printed, expected):
     "Total Rp70.001\nLunas", "Total Rp81.000\nLunas", "Total Rp25.000\nLunas",
     "\nTotal Rp1\nLunas", "2025-12-28\nTotal Rp1\nLunas", "2026-12-29\nTotal Rp1\nLunas",
     "2026-12-30\nTotal Rp1\nLunas", "2026-12-30\nTotal Rp1\nPembayaran Lunas",
+    "Total Rp70.001\nPembayaran Lunas", "Total Rp81.000\nPembayaran Lunas",
+    "Total Rp25.000\nPembayaran Lunas", "\nTotal Rp1\nPembayaran Lunas",
+    "2025-12-28\nTotal Rp1\nPembayaran Lunas", "2026-12-29\nTotal Rp1\nPembayaran Lunas",
+    "Pembayaran QRIS Lunas\n2026-12-30\nTotal Rp1",
+    "Transfer Berhasil\nPenerima: Rani\nTotal Rp25.000",
+    "Pembayaran QRIS Berhasil\nMerchant: JULO\nTotal Rp25.000",
 ])
 def test_missing_purchase_or_impossible_date_opens_form(db, headers, text):
     response = send(headers, text=text)

@@ -38,7 +38,8 @@ def test_layouts(text, amount, merchant, day):
     ("Rp1", 1), ("Rp25000.00", 25000), ("Rp25000,00", 25000),
 ])
 def test_money(text, expected):
-    assert read_receipt(text).amount == expected
+    assert read_receipt(text).amount == (expected if text.startswith("Total") else None)
+    assert read_receipt("Sukses\n" + text).amount == expected
 
 
 @pytest.mark.parametrize("value", [
@@ -65,7 +66,8 @@ def test_excluded_fields(label):
     ("Nominal 7000\nTotal Rp0", None),
     ("Total Rp500\nGrand Total Rp600", None),
     ("Rp500\nRp600", None), ("Nominal 500\nNominal 600", None),
-    ("Rp500\nRp500", 500), ("Total 500\nTotal Rp500", 500),
+    ("Rp500\nRp500", None), ("Sukses\nRp500\nRp500", None),
+    ("Total 500\nTotal Rp500", 500),
     ("Es teh Rp500", None), ("1 x Roti\nRp500", None), ("25000", None),
 ])
 def test_amount_choice(text, expected):
@@ -150,7 +152,9 @@ def test_shop_name_in_value_column():
 
 
 def test_ignore_item_without_hiding_next_amount():
-    assert read_receipt("2x Roti Rp500\nRp1000").amount == 1000
+    text = "2x Roti Rp500\nRp1000"
+    assert read_receipt(text).amount is None
+    assert read_receipt("Sukses\n" + text).amount == 1000
 
 
 @pytest.mark.parametrize("label", [
@@ -171,8 +175,10 @@ def test_exclusions_keep_valid_amounts():
     assert read_receipt(text).amount == 18000
     for total in ("Total Rp18.000", "Total\nRp18.000"):
         assert read_receipt("Metode pembayaran saldo\n" + total).amount == 18000
-    assert read_receipt("KOPI TIPIS\nRp18.000").amount == 18000
-    assert read_receipt("TOKO HEMATKU\nRp18.000").amount == 18000
+    for shop in ("KOPI TIPIS", "TOKO HEMATKU"):
+        text = shop + "\nRp18.000"
+        assert read_receipt(text).amount is None
+        assert read_receipt("Sukses\n" + text).amount == 18000
 
 
 @pytest.mark.parametrize("text", [
@@ -206,4 +212,229 @@ def test_reference_value_is_not_a_shop():
 
 
 def test_exclusions_after_currency():
-    assert read_receipt("Rp18.000\nRp90.000 sisa saldo").amount == 18000
+    text = "Rp18.000\nRp90.000 sisa saldo"
+    assert read_receipt(text).amount is None
+    assert read_receipt("Sukses\n" + text).amount == 18000
+
+
+# Reconstructed from the user report. Date fallback belongs to the API.
+@pytest.mark.parametrize("text, amount, merchant, day", [
+    ("GoPay\nPembayaran QRIS berhasil\nWarung Nasi Padang Sederhana\n"
+     "Metode Pembayaran: GoPay\nTotal Rp22.000\n29 Des 2026",
+     22000, "Warung Nasi Padang Sederhana", 29),
+    ("OVO\nMerchant: Kopi Kenangan Kampus\nPoin 50\nDiskon 3000\nSaldo Rp40000\n"
+     "Total Rp20000\n28 Des 2026", 20000, "Kopi Kenangan Kampus", 28),
+    ("DANA\nPenerima: Ayam Geprek Mas Budi\nNominal Rp19.000\nBiaya Admin Rp500\n"
+     "Total Dibayar Rp19.500\nSaldo Rp80.000\n27/12/26", 19500, "Ayam Geprek Mas Budi", 27),
+    ("ShopeePay\nMerchant: Mie Gacoan Margonda\nVoucher 5000\nKoin 100\n"
+     "Total Rp28000\n26/12/26", 28000, "Mie Gacoan Margonda", 26),
+    ("m-BCA\nBeneficiary: BAKSO PAK KUMIS\nAmount IDR 25,000.00\n25/12/26",
+     25000, "BAKSO PAK KUMIS", 25),
+    ("Livin' Mandiri\nPenerima KANTIN TEKNIK UI\nBiaya Rp500\n"
+     "Total Transaksi Rp15.500\n24/12/26", 15500, "KANTIN TEKNIK UI", 24),
+    ("BRImo\nQRIS\nMerchant: WARTEG BAHARI JAYA\nTotal Rp16000\n23/12/26",
+     16000, "WARTEG BAHARI JAYA", 23),
+    ("INDOMARET POGUNG BARU\nJl. Contoh 5\n22.12.26-16:40\nDiskon 1000\n"
+     "TOTAL 23.000\nTUNAI 50.000\nKembali 27.000", 23000, "INDOMARET POGUNG BARU", 22),
+    ("ALFAMART DAGO ATAS\n21/12/26\nTotal Belanja 18.500\nTunai 20000\nKembali 1500",
+     18500, "ALFAMART DAGO ATAS", 21),
+    ("ANGKRINGAN MAS JOKO\n20/12/26\nNasi Kucing\n2 x Teh Rp3000\nTotal Rp16.000",
+     16000, "ANGKRINGAN MAS JOKO", 20),
+    ("BERKAH LAUNDRY EXPRESS\nCuci Kering 3.5 kg\nTotal 24500\n19/12/26",
+     24500, "BERKAH LAUNDRY EXPRESS", 19),
+    ("GoRide\nTrip summary\nService fee 1000\nVoucher 3000\nAmount paid IDR 13,000\n"
+     "18 December 2026", 13000, "GoRide", 18),
+    ("GrabFood\nPayment successful\nSate Taichan Senayan\nDelivery fee 5000\n"
+     "Discount 2000\nTotal IDR 43,000\n17 December 2026", 43000, "Sate Taichan Senayan", 17),
+    ("SECURE PARKING\nTarif Parkir: Rp 3.000\n16/12/26", 3000, "SECURE PARKING", 16),
+    ("FOTOKOPI & PRINT ABADI\nJumlah Bayar Rp25.000\n15/12/26",
+     25000, "FOTOKOPI & PRINT ABADI", 15),
+    ("Payment successful\nPaid to Kantin Fasilkom - Bu Dewi\nIDR 14,000\n14/12/26",
+     14000, "Kantin Fasilkom - Bu Dewi", 14),
+    ("STARBUCKS COFFEE\nLatte 42,000\nTax 4,200\nGrand Total IDR 46,200\n13/12/26",
+     46200, "STARBUCKS COFFEE", 13),
+    ("WARUNG SOTO LAMONGAN\n12/12/26\nTotal Rp l5.OOO", None, "WARUNG SOTO LAMONGAN", 12),
+    ("WARUNG MIE AYAM PAK NO 11/12/26 Total Rp17.500", None, None, None),
+    ("Merchant\nKedai Kopi Tuku\nTotal\nRp27.000\nTanggal\n10/12/26",
+     27000, "Kedai Kopi Tuku", 10),
+    ("Merchant\nTanggal\nNominal\nAdmin\nTotal\nBakmi GM Kampus\n09/12/26\n"
+     "Rp31000\nRp1000\nRp32000", 32000, "Bakmi GM Kampus", 9),
+    ("Total Rp12.000\n8/12/26", 12000, None, 8),
+    ("WARUNG PECEL LELE MAS ADI\nTotal Rp21000", 21000, "WARUNG PECEL LELE MAS ADI", None),
+    ("Merchant: " + "A" * 120 + "\nTotal Rp19000\n7/12/26", 19000, "A" * 100, 7),
+    ("🧋 Boba Tea House 🍓✨\nTotal Bayar Rp26.000 😋\n6/12/26", 26000, "🧋 Boba Tea House 🍓✨", 6),
+    ("TOKO ALAT TULIS PINTAR\nTotal 33000\n31/12/26", 33000, "TOKO ALAT TULIS PINTAR", 31),
+    ("TOKO BUKU GRAMEDIA\nTotal 75000\n30/12/26", 75000, "TOKO BUKU GRAMEDIA", 30),
+    ("KEDAI MARKER_Z9Q7X_MERCH\nCatatan: MARKER_Z9Q7X_BODY\nTotal 11000\n05/12/26",
+     11000, "KEDAI MARKER_Z9Q7X_MERCH", 5),
+    ("Saldo Rp500000\nNo Ref 123456", None, None, None),
+    ("SeaBank\nMerchant: Mixue Ice Cream\nTotal Rp16.000,00\n3/12/26",
+     16000, "Mixue Ice Cream", 3),
+    ("WARUNG MAJU\nTOTAL 23.000\nTUNAI Rp50.000", 23000, "WARUNG MAJU", None),
+    ("KEDAI KOPI\nSubtotal Rp30.000\nDiskon -Rp5.000\nBayar Rp25.000", 25000, "KEDAI KOPI", None),
+    ("WARUNG TEGAL\nNominal Rp20.000\nBiaya Admin Rp2.500", None, "WARUNG TEGAL", None),
+    ("KANTIN A\nSaldo Awal Rp500.000\nTotal Pembayaran Rp15.000", 15000, "KANTIN A", None),
+    ("LAUNDRY KAMPUS\n081234567890\nTotal Rp12.000", 12000, "LAUNDRY KAMPUS", None),
+    ("KEDAI SOTO\nSubtotal Rp35000\nBiaya Admin Rp2000\nTotal Dibayar Rp37000",
+     37000, "KEDAI SOTO", None),
+    ("ALFAMART\nSubtotal Rp35000\nDiskon Rp3000\nTotal Belanja Rp32000", 32000, "ALFAMART", None),
+], ids=[f"R{i:02}" for i in range(1, 38)])
+def test_user_receipts(text, amount, merchant, day):
+    result = read_receipt(text)
+    assert result.amount == amount
+    assert result.merchant == merchant
+    assert result.spent_on == (date(2026, 12, day) if day else None)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Ongkos kirim\nRp9.000", None), ("Service charge\nRp1.500", None),
+    ("Batas harian\nRp2.500.000", None),
+    ("Subtotal Rp27000\nDiskon Rp5000\nBayar Rp22000", 22000),
+    ("Sukses\nBatas harian\nRp9000", None), ("Berhasil\nPlafon bulanan\nRp500", None),
+    ("Payment successful\nIDR 23,456", 23456),
+    ("Bayar dengan QRIS\nTunai Rp50.000", None),
+    ("Bayar dengan QRIS\nNominal Rp24.000", 24000),
+    ("Bayar pakai QRIS\nTotal Rp12.000", 12000),
+    ("Jumlah Rp12500\nBiaya transfer Rp0", 12500),
+    ("Paid amount IDR 21,000\nService fee IDR 500", 21000),
+    ("Nominal 5000\nBiaya admin Rp0", 5000), ("Jumlah 5000\nDiskon -Rp500", None),
+    ("Subtotal 8000", 8000), ("Sub total 8000\nVoucher Rp500", None),
+    ("Subtotal 8000\nTax 0", None), ("Subtotal 8000\nOngkos kirim Rp500", None),
+    ("Total tagihan 7000\nDibayar 6000", None), ("Total 5000\nBayar 5000", 5000),
+])
+def test_payment_evidence(text, expected):
+    assert read_receipt(text).amount == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Nominal\nBiaya admin\nTotal\nSisa saldo\nRp20.000\nRp500\nRp20.500\nRp80.000", 20500),
+    ("No. Ref\nTotal\nSisa saldo\n000123456\nRp25.000\nRp50.000", 25000),
+    ("Tanggal\nTotal\nSisa saldo\n28122026\nRp25.000\nRp50.000", None),
+    ("Nominal\nBatas baru\nTotal\nRp500\nRp1000\nRp1500", None),
+    ("Total\nAdmin\nRp500\nRp1000\nRp1500", None),
+    ("Nominal\nTotal\nRp1000", None), ("Total\nTanggal\nRp7000\nRp8000", None),
+    ("No. Ref\nTotal\nRp123\nRp20000", None), ("Merchant\nTotal\n1234\nRp500", None),
+    ("Total\nAdmin\nRp500\nKopi", None), ("Jumlah\nBiaya admin\nRp500\nRp0", 500),
+])
+def test_columns(text, expected):
+    assert read_receipt(text).amount == expected
+
+
+@pytest.mark.parametrize("status", [
+    "Pembayaran GAGAL", "Transaksi dibatalkan", "Batal", "Menunggu pembayaran",
+    "Status: pending", "Payment failed", "Kedaluwarsa", "Payment expired",
+    "Status: Pembayaran ditunda", "Transaksi dalam proses", "Pembayaran tertunda",
+    "Gagal karena saldo tidak cukup", "Transaction canceled", "Status transaksi\nDibatalkan", "QRIS ditolak",
+])
+def test_unsuccessful(status):
+    assert read_receipt(status + "\nTotal Rp22000").amount is None
+
+
+@pytest.mark.parametrize("name", ["Warung Gagal Diet", "Kedai Pending", "Batal Lapar"])
+def test_status_in_name_or_advice(name):
+    text = f"Pembayaran berhasil\n{name}\nTotal Rp500\nJika transaksi gagal, hubungi kami"
+    result = read_receipt(text)
+    assert (result.amount, result.merchant) == (500, name)
+
+
+@pytest.mark.parametrize("line, total, amount", [
+    ("Berlaku hingga 12/10/2026", "Rp25.000", 25000),
+    ("Kode referensi: 03/12/2024", "Rp23000", 23000),
+    ("Promo 02/02/2025", "Rp9000", 9000), ("Due date: 1/12/26", "Rp6500", 6500),
+    ("Jatuh tempo\n12/10/26", "Rp7200", 7200), ("Expiry date\n22/12/26", "Rp900", 900),
+])
+def test_unrelated_dates(line, total, amount):
+    result = read_receipt(line + "\nTotal " + total)
+    assert result.spent_on is None
+    assert result.amount == amount
+    assert read_receipt(line + "\nTanggal transaksi: 28/12/26").spent_on == date(2026, 12, 28)
+
+
+def test_date_conflict():
+    assert read_receipt("Tanggal 1/12/26\nTransaction date: 2/12/26").spent_on is None
+
+
+@pytest.mark.parametrize("line", [
+    "Catatan: AUDIT-NOTE-XYZ", "Dari: Contoh", "Pesan: Rahasia", "Alamat: Rumah",
+    "Memo untuk teman", "Nama pengirim Budi", "Keterangan transfer",
+    "Catatan\nRahasia", "Sender: Rahasia", "Tambahan: Rahasia", "Kunci = Rahasia",
+    "Jl. Contoh 12", "+62 812 1234 5678", "Nasi Goreng 12.000", "2 x Teh",
+    "Merchant: Catatan: Rahasia", "Satu\nDua", "Jika transaksi gagal, hubungi kami",
+])
+def test_private_or_unclear_name(line):
+    assert read_receipt(line + "\nTotal Rp25000").merchant is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Kios Awan\nTotal tagihan: Rp42.300\nTunai 50000\nKembalian 7700", 42300),
+    ("Kafe Embun\nSubtotal 8100\nPPN 810\nDibayar 8910", 8910),
+    ("Buku Pelangi\nGrand Total IDR 101,000.00\nPaid with card", 101000),
+    ("Studio Layar\nJumlah 34000\nAdmin fee IDR 0.00", 34000),
+    ("Transfer berhasil\nKe: Kue Senja\nIDR 8,001", 8001),
+    ("Saldo akhir 10000\nBayar QRIS\nTotal transaksi Rp90.000", 90000),
+    ("Warung Kopi\nJumlah bayar\nRp 6.700,00", 6700),
+    ("Kupon 1000\nNominal 16000\nPayment total IDR 15,000", 15000),
+    ("Nama toko\nTanggal\nTotal\nBuku Kecil\n21 Nov 26\nRp32.500", 32500),
+    ("Nominal\nFee\nAmount paid\nBalance\n12000\n500\n12500\n67500", 12500),
+    ("Transaction ID\nTotal\nAB-098\nRp44.500", 44500),
+    ("Metode Pembayaran: Kartu\nSub total Rp88.100", 88100),
+    ("Status: Berhasil\nTanggal: 2026-08-01\nRp2.750", 2750),
+    ("Toko Gagal Fokus\nPembayaran sukses\nTotal bayar 14444", 14444),
+    ("Jumlah 50000\nPotongan member -5000", None),
+    ("Subtotal 66000\nShipping cost 4000", None),
+    ("Payment successful\nDaily reward\nIDR 20,000", None),
+    ("Rp80.000\nBukti transfer", None),
+    ("Bayar dengan kartu\nCash Rp100.000\nChange Rp40.000", None),
+    ("Status: Kadaluarsa\nTotal Rp92.000", None),
+    ("Transaksi diproses\nJumlah bayar 13000", None),
+    ("Total\nAdmin\nRp8900\n500\n11/12/26", None),
+    ("No Ref\nTotal\nRp25000\nRp5100", None),
+    ("Total\nKode unik\nSisa saldo\n30000\n99\n90000", None),
+    ("Total belanja 16900\nTotal pembayaran 17000", None),
+], ids=[f"new-{i:02}" for i in range(1, 26)])
+def test_new_receipts(text, expected):
+    assert read_receipt(text).amount == expected
+
+
+@pytest.mark.parametrize("heading", [
+    "Masa berlaku", "Tanggal kedaluwarsa", "Tanggal jatuh tempo", "Tanggal promo",
+    "Kode transaksi", "Reference number", "Valid until",
+])
+def test_split_unrelated_date(heading):
+    result = read_receipt(f"{heading}\n01/03/26\nTotal Rp8200")
+    assert result.spent_on is None
+    assert result.amount == 8200
+
+
+@pytest.mark.parametrize("line", [
+    "Status pembayaran: Belum berhasil", "Pembayaran gagal ❌",
+    "Transaction declined", "Sedang diproses", "Payment is pending",
+    "Status transaksi: Dibatalkan oleh pengguna", "Transaksi tidak sukses",
+])
+def test_failed_status_overrides_success(line):
+    assert read_receipt(f"Berhasil\nTotal Rp7000\n{line}").amount is None
+
+
+@pytest.mark.parametrize("text", [
+    "No. Ref\nTotal\n2026-12-28\nRp15000",
+    "Total\nMerchant\nRp5000\nRoti 2 x 2500",
+    "Total\nNama toko\nRp15000\nPesan: Rahasia",
+    "Nominal 50000\nService charge 2000", "Subtotal 8000\nPPN 11%",
+    "Sukses\nBiaya baru\nRp500", "Pembayaran berhasil\nPlafon\nRp80000",
+    "Transfer berhasil\nRp5000\nRp7000", "Saldo awal Rp5000\nBerhasil",
+])
+def test_no_proven_total(text):
+    assert read_receipt(text).amount is None
+
+
+@pytest.mark.parametrize("text, name", [
+    ("Ke\nRumah Pagi\nJumlah Rp2000", "Rumah Pagi"),
+    ("Sukses\nWarung Pagi\nPenerima: Rumah Senja\nTotal Rp8000", "Rumah Senja"),
+    ("KEDAI BUKU\nBuku Tulis\nPensil 2 x 2000\nTotal Rp8000", "KEDAI BUKU"),
+    ("Nasi Putih 1 porsi\nTotal Rp4000", None),
+    ("Alamat pengiriman\nWarung Rahasia\nTotal Rp4000", None),
+    ("Status: sukses\nPesan\nKedai Rahasia\nTotal Rp8000", None),
+    ("Catatan transaksi: tidak untuk disimpan\nTotal Rp1000", None),
+])
+def test_name_position(text, name):
+    assert read_receipt(text).merchant == name

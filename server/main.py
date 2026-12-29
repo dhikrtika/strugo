@@ -1,10 +1,12 @@
 import logging
+from datetime import date
+from uuid import UUID
 
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import delete
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
@@ -18,8 +20,16 @@ from auth import (
     verify_google_token,
 )
 from database import get_db
-from expenses import ReceiptRequest, save_receipt
-from models import LoginSession, User
+from expenses import (
+    ExpenseChanges,
+    ExpenseRequest,
+    ReceiptRequest,
+    list_expenses,
+    save_manual,
+    save_receipt,
+    update_expense,
+)
+from models import Expense, LoginSession, User
 
 app = FastAPI(title="Strugo")
 logger = logging.getLogger(__name__)
@@ -32,6 +42,7 @@ ERRORS = {
     "validation_error": (422, "Periksa lagi data yang kamu kirim."),
     "server_error": (500, "Ada masalah di server. Coba lagi nanti."),
 }
+MONTH_ERROR = "Gunakan bulan yang valid dalam format YYYY-MM."
 
 
 def error_response(code, *, fields=None, headers=None):
@@ -46,6 +57,10 @@ def error_response(code, *, fields=None, headers=None):
 async def validation_error(request: Request, exc: RequestValidationError):
     fields = {}
     for problem in exc.errors():
+        if problem["loc"] == ("path", "id"):
+            return error_response("not_found")
+        if problem["loc"] == ("query", "month"):
+            fields["month"] = MONTH_ERROR
         if problem["loc"] == ("body", "id_token"):
             fields["id_token"] = "Token Google harus berisi 1 sampai 10000 karakter."
     return error_response("validation_error", fields=fields)
@@ -123,14 +138,38 @@ def logout(
     db.commit()
 
 
-@app.post(
-    "/v1/receipts",
-    status_code=201,
-    openapi_extra={"requestBody": {
+receipt_body = TypeAdapter(ReceiptRequest)
+expense_body = TypeAdapter(ExpenseRequest)
+changes_body = TypeAdapter(ExpenseChanges)
+
+
+def request_schema(adapter, **extra):
+    schema = {**adapter.json_schema(), **extra}
+    return {"requestBody": {
         "required": True,
-        "content": {"application/json": {"schema": ReceiptRequest.model_json_schema()}},
-    }},
-)
+        "content": {"application/json": {"schema": schema}},
+    }}
+
+
+def invalid_body(exc: ValidationError):
+    messages = {
+        "request_id": "Gunakan UUID yang valid.",
+        "text": "Isi teks struk dengan 1 sampai 10000 karakter.",
+        "today": "Gunakan tanggal yang valid dalam format YYYY-MM-DD.",
+        "allow_duplicate": "Pilih true atau false.",
+        "amount": "Isi nominal dengan angka bulat dari 1 sampai 1000000000.",
+        "merchant": "Isi nama toko dengan 1 sampai 100 karakter tanpa karakter NUL.",
+        "spent_on": "Gunakan tanggal yang valid dalam format YYYY-MM-DD.",
+    }
+    fields = {}
+    for problem in exc.errors(include_input=False):
+        if problem["loc"]:
+            field = problem["loc"][0]
+            fields[field] = messages[field]
+    return error_response("validation_error", fields=fields)
+
+
+@app.post("/v1/receipts", status_code=201, openapi_extra=request_schema(receipt_body))
 async def submit_receipt(
     request: Request,
     user: User = Depends(get_current_user),
@@ -138,18 +177,64 @@ async def submit_receipt(
 ):
     # Parse only after login. Keep the raw body out of FastAPI validation errors.
     try:
-        body = ReceiptRequest.model_validate_json(await request.body())
+        body = receipt_body.validate_json(await request.body())
     except ValidationError as exc:
-        messages = {
-            "request_id": "Gunakan UUID yang valid.",
-            "text": "Isi teks struk dengan 1 sampai 10000 karakter.",
-            "today": "Gunakan tanggal yang valid dalam format YYYY-MM-DD.",
-            "allow_duplicate": "Pilih true atau false.",
-        }
-        fields = {}
-        for problem in exc.errors(include_input=False):
-            if problem["loc"]:
-                field = problem["loc"][0]
-                fields[field] = messages[field]
-        return error_response("validation_error", fields=fields)
+        return invalid_body(exc)
     return await run_in_threadpool(save_receipt, db, user.id, body)
+
+
+@app.post("/v1/expenses", status_code=201, openapi_extra=request_schema(expense_body))
+async def submit_expense(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        body = expense_body.validate_json(await request.body())
+    except ValidationError as exc:
+        return invalid_body(exc)
+    return await run_in_threadpool(save_manual, db, user.id, body)
+
+
+@app.get("/v1/expenses")
+def get_expenses(
+    month: str = Query(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if month.startswith("0000"):
+        return error_response("validation_error", fields={"month": MONTH_ERROR})
+    return list_expenses(db, user.id, date.fromisoformat(month + "-01"))
+
+
+def get_expense(
+    id: UUID,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    expense = db.scalar(
+        select(Expense).where(Expense.user_id == user.id, Expense.id == id)
+    )
+    if expense is None:
+        raise HTTPException(404)
+    return expense
+
+
+@app.patch(
+    "/v1/expenses/{id}",
+    openapi_extra=request_schema(
+        changes_body, anyOf=[{"required": [field]} for field in ExpenseChanges.__annotations__],
+    ),
+)
+async def edit_expense(
+    request: Request,
+    expense: Expense = Depends(get_expense),
+    db: Session = Depends(get_db),
+):
+    try:
+        changes = changes_body.validate_json(await request.body())
+    except ValidationError as exc:
+        return invalid_body(exc)
+    if not changes:
+        return error_response("validation_error")
+    return await run_in_threadpool(update_expense, db, expense, changes)

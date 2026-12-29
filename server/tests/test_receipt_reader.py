@@ -410,6 +410,7 @@ def test_split_unrelated_date(heading):
     "Status pembayaran: Belum berhasil", "Pembayaran gagal ❌",
     "Transaction declined", "Sedang diproses", "Payment is pending",
     "Status transaksi: Dibatalkan oleh pengguna", "Transaksi tidak sukses",
+    "Gagal karena saldo tidak cukup",
 ])
 def test_failed_status_overrides_success(line):
     assert read_receipt(f"Berhasil\nTotal Rp7000\n{line}").amount is None
@@ -438,3 +439,58 @@ def test_no_proven_total(text):
 ])
 def test_name_position(text, name):
     assert read_receipt(text).merchant == name
+
+
+@pytest.mark.parametrize("line", [
+    "Pembayaran Anda gagal", "Transaksi tidak berhasil diproses", "Maaf, pembayaran gagal.",
+    "Pembayaran Anda tidak berhasil", "Tidak berhasil",
+])
+def test_failure_in_a_sentence(line):
+    assert read_receipt(line + "\nTotal Rp12.000").amount is None
+
+
+@pytest.mark.parametrize("line", [
+    "Maaf, transaksi QRIS kamu GAGAL!", "Dana belum berhasil dikirim.",
+    "Pembayaran ini dibatalkan otomatis.", "Pesanan batal atas permintaan pelanggan.",
+    "Kami masih menunggu pembayaran Anda", "Status pesanan masih tertunda",
+    "Transaksi sedang dalam proses verifikasi", "Permintaan transfer ditolak bank",
+    "Kode pembayaran sudah kedaluwarsa", "Your transfer failed. Please retry.",
+    "Payment pending approval", "Your transaction has been cancelled.",
+])
+def test_new_failure_wordings(line):
+    assert read_receipt("Total Rp19.750\n" + line).amount is None
+
+
+@pytest.mark.parametrize("line", [
+    "Jika pembayaran gagal, hubungi kami", "Hubungi kami apabila transaksi gagal",
+    "Bila pembayaran dibatalkan, cek saldo", "Coba lagi kalau transaksi gagal",
+    "Call us if payment failed", "KEDAI TIDAKGAGAL", "Warung Pendingin",
+])
+def test_help_and_word_boundaries(line):
+    assert read_receipt(line + "\nTotal Rp12.000").amount == 12000
+
+
+def test_help_is_not_a_status_or_a_name():
+    result = read_receipt("Hubungi kami bila pembayaran gagal\nTotal Rp12.000")
+    assert result.amount == 12000
+    assert result.merchant is None
+
+
+def test_explicit_success_with_shop_name():
+    result = read_receipt("WARUNG GAGAL MOVE ON\nTotal Rp12.000\nPembayaran berhasil")
+    assert (result.amount, result.merchant) == (12000, "WARUNG GAGAL MOVE ON")
+    assert read_receipt("Transaksi berhasil diproses\nTotal Rp12.000").amount == 12000
+    assert read_receipt("Pembayaran berhasil\nTidak berhasil\nTotal Rp12.000").amount is None
+
+
+@pytest.mark.parametrize("count", [
+    "Total Item 3", "Total: 3 item", "Total Qty: 3", "Total: 3 QTY", "Total items = 3",
+])
+def test_item_count_is_not_a_total(count):
+    assert read_receipt(count + "\nTotal Bayar Rp45.000").amount == 45000
+    assert read_receipt(count + "\nTotal Bayar: Rp45.000").amount == 45000
+    assert read_receipt(count).amount is None
+
+
+def test_unreadable_total_still_blocks_subtotal():
+    assert read_receipt("Total Rp25.O00\nSubtotal Rp20.000").amount is None

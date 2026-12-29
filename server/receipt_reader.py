@@ -85,14 +85,21 @@ LABEL = re.compile(
     r"(?P<nominal>(?:nominal|jumlah)(?: pembayaran)?|amount)|"
     r"(?P<subtotal>sub ?total))(?=$|[ :=])", re.I,
 )
+FAILURE = re.compile(
+    r"\b(?:gagal|dibatalkan|batal|menunggu|pending|failed|failure|unsuccessful|"
+    r"ditunda|tertunda|dalam proses|awaiting payment|(?<!tanggal )k[ea]daluw?arsa|expired|"
+    r"cancelled|canceled|ditolak|declined|diproses|processing|unpaid|"
+    r"(?:belum|tidak) (?:dibayar|berhasil|sukses))\b", re.I,
+)
+CONDITION = re.compile(r"\b(?:jika|apabila|bila|kalau|if)\b", re.I)
 STATUS = re.compile(
-    r"(?:(?:status|pembayaran|transaksi|payment|transaction|transfer|qris)[ :=]+)*(?:is )?"
-    r"(?:(?P<success>berhasil|sukses|successful|success|succeeded|completed)|"
-    r"gagal(?: karena .+)?|dibatalkan(?: oleh (?:pengguna|sistem))?|batal|menunggu(?: konfirmasi)?|"
-    r"pending|failed|unsuccessful|ditunda|tertunda|dalam proses|awaiting payment|"
-    r"k[ea]daluw?arsa|expired|cancelled|canceled|ditolak|declined|"
-    r"(?:sedang )?diproses|processing|(?:belum|tidak) (?:dibayar|berhasil|sukses)|unpaid)"
-    r"(?: pembayaran| transaksi| payment| transaction)?[!. ✅❌]*", re.I,
+    r"(?:(?:status|pembayaran|transaksi|payment|transaction|transfer|qris)[ :=]+)*"
+    r"(?:(?:anda|is) )?(?:(?P<success>berhasil|sukses|successful|success|succeeded|completed)|"
+    rf"(?:sedang )?{FAILURE.pattern}(?: konfirmasi| karena .+| oleh (?:pengguna|sistem))?)"
+    r"(?: diproses| pembayaran| transaksi| payment| transaction)?[!. ✅❌]*", re.I,
+)
+ITEM_COUNT = re.compile(
+    r"total[ :=]+(?:(?:items?|qty)[ :=]+[0-9]+|[0-9]+ (?:items?|qty))", re.I,
 )
 METHOD = re.compile(
     r"(?:(?:di)?bayar (?:dengan|via|pakai|menggunakan|qris|tunai|cash|kartu)|"
@@ -140,8 +147,12 @@ def merchant_name(value):
 
 
 def classify(line):
+    if CONDITION.search(line) and FAILURE.search(line):
+        return "metadata", line
     if status := STATUS.fullmatch(line):
         return ("success" if status["success"] else "failed"), line
+    if ITEM_COUNT.fullmatch(line):
+        return "metadata", line
     if METHOD.match(line):
         return "method", line
     if PRIVATE.match(line):
@@ -228,7 +239,7 @@ def unique(values):
     return next(iter(values)) if len(values) == 1 else None
 
 
-def choose_amount(rows):
+def choose_amount(rows, lines):
     amounts = {"total": set(), "nominal": set(), "subtotal": set()}
     adjustments = []
     plain = []
@@ -248,6 +259,9 @@ def choose_amount(rows):
                 plain.append(parse_amount(value))
         previous = field
 
+    # A failure word can also be part of a shop name on a successful receipt.
+    if not success and any(FAILURE.search(line) and not CONDITION.search(line) for line in lines):
+        return None
     if amounts["total"]:
         return unique(amounts["total"])
     if amounts["nominal"]:
@@ -290,4 +304,4 @@ def read_receipt(text: str) -> Receipt:
     if till and rows[0][0] in ("shop", "name"):
         names = {merchant_name(rows[0][1])}
     merchant = unique(merchants or after_success or names)
-    return Receipt(choose_amount(rows), merchant, unique(dates))
+    return Receipt(choose_amount(rows, lines), merchant, unique(dates))

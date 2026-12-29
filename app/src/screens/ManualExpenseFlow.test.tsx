@@ -600,6 +600,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
     const manualFetchMock = jest
       .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
       .mockResolvedValueOnce(createJsonResponse(201, SAMPLE_SAVED_EXPENSE));
+    const onOpenManualInput = jest.fn();
 
     await render(
       <StrugoApp
@@ -611,6 +612,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
         createRequestId={createIdMock}
         extractText={jest.fn().mockResolvedValue('WARUNG BU SARI\n28 Des 2026')}
         getTodayLocalDate={() => '2026-12-29'}
+        onOpenManualInput={onOpenManualInput}
         submitReceipt={(options) =>
           submitReceiptText({ ...options, fetchImpl: receiptFetchMock })
         }
@@ -633,6 +635,9 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
     await waitFor(() => {
       expect(screen.getByTestId('manual-expense-screen')).toBeTruthy();
     });
+
+    expect(onOpenManualInput).toHaveBeenCalledTimes(1);
+    expect(onOpenManualInput).toHaveBeenCalledWith('amount_not_found');
 
     expect(screen.getByTestId('manual-expense-fallback-banner')).toHaveTextContent(
       'Nominal tidak terbaca. Isi sendiri, ya.'

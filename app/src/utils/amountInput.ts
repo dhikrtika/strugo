@@ -2,7 +2,7 @@ import { MAX_EXPENSE_AMOUNT, MIN_EXPENSE_AMOUNT } from '../services/strukApi';
 
 const MAX_SAFE_DIGITS = 15;
 const PLAIN_DIGITS_PATTERN = /^\d+$/;
-const GROUPED_THOUSANDS_PATTERN = /^\d{1,3}(?:\.\d{3})+$/;
+const GROUPED_THOUSANDS_PATTERN = /^[1-9]\d{0,2}(?:\.\d{3})+$/;
 const DIGITS_AND_DOTS_PATTERN = /^[0-9.]+$/;
 const SINGLE_DIGIT_PATTERN = /^\d$/;
 

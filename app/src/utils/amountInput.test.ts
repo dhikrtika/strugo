@@ -29,6 +29,8 @@ describe('amountInput utilities', () => {
       expect(formatAmountInput('25.000,50', '')).toBe('25.000,50');
       expect(formatAmountInput('-5000', '')).toBe('-5000');
       expect(formatAmountInput('25.00', '')).toBe('25.00');
+      expect(formatAmountInput('025.000', '')).toBe('025.000');
+      expect(formatAmountInput('0.000', '')).toBe('0.000');
       expect(formatAmountInput('1,000', '')).toBe('1,000');
       expect(formatAmountInput('abc', '')).toBe('abc');
       expect(formatAmountInput('25.000.', '25.000')).toBe('25.000.');
@@ -79,6 +81,14 @@ describe('amountInput utilities', () => {
         error: 'Nominal harus berupa angka bulat tanpa desimal.',
       });
       expect(parseAmountInput('25.00')).toEqual({
+        ok: false,
+        error: 'Nominal harus berupa angka bulat tanpa desimal.',
+      });
+      expect(parseAmountInput('025.000')).toEqual({
+        ok: false,
+        error: 'Nominal harus berupa angka bulat tanpa desimal.',
+      });
+      expect(parseAmountInput('0.000')).toEqual({
         ok: false,
         error: 'Nominal harus berupa angka bulat tanpa desimal.',
       });

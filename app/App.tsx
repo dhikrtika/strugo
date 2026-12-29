@@ -452,8 +452,7 @@ export function StrugoApp({
   }, []);
 
   const handleOpenManualFromFallback = useCallback(
-    (reason: ManualFallbackReason, message?: string) => {
-      onOpenManualInput?.(reason);
+    (_reason: ManualFallbackReason, message?: string) => {
       manualExpenseOpenRef.current = true;
       setManualExpenseModal({
         open: true,
@@ -462,7 +461,7 @@ export function StrugoApp({
         openedFromReceiptFallback: true,
       });
     },
-    [onOpenManualInput]
+    []
   );
 
   const handleManualExpenseSaved = useCallback(

@@ -190,3 +190,96 @@ def test_repeated_footer_is_fast(chunk):
     start = perf_counter()
     read_receipt(text)
     assert perf_counter() - start < 0.2
+
+
+@pytest.mark.parametrize("target", [
+    "Penerima: Flazz", "Merchant: e-Money", "Penerima: BRIZZI", "Merchant: TapCash",
+    "Merchant: BNI TapCash Biru", "Penerima: VA JakCard", "Penerima: VA GoPay",
+    "Penerima: Dompet DANA", "Merchant: Saldo OVO", "Penerima: ShopeePay Biru",
+    "Merchant: VA LinkAja", "Merchant: Dompet GrabPay", "Penerima\nVA GoPay",
+    "Merchant: VA_GoPay", "Penerima: Kartu eMoney", "Merchant: BCA Flazz",
+])
+def test_wallet_or_card_target_is_not_a_purchase(target):
+    result = read_receipt(f"Transfer Berhasil\n{target}\nTotal Rp50.000")
+    assert not result.is_clear
+    assert result.merchant is None
+
+
+@pytest.mark.parametrize("method", [
+    "Bayar pakai GoPay", "DANA Rp25.000", "Metode pembayaran: OVO", "Flazz Rp25.000",
+    "Bayar dengan Flazz", "Metode pembayaran: e-Money", "QRIS Rp25.000",
+])
+def test_wallet_or_card_can_pay_a_shop(method):
+    result = read_receipt(f"{PAID}\n{method}")
+    assert result.is_clear
+    assert (result.merchant, result.amount) == ("Kedai Biru", 25000)
+
+
+@pytest.mark.parametrize("bill", [
+    "SPayLater", "GoPayLater", "Kredivo", "Akulaku", "Indodana", "Traveloka PayLater",
+    "Home Credit", "BiruPayLater", "Pay Later",
+])
+def test_loan_bill_is_not_a_purchase(bill):
+    assert not read_receipt(f"Pembayaran Berhasil\nMerchant: {bill}\nTotal Rp50.000").is_clear
+
+
+@pytest.mark.parametrize("name", [
+    "Barista Kopi Dimas", "Operator SPBU Hendra", "Staff Apotek Nina", "Owner Warung Budi",
+    "Waiter Kopi Biru", "Waitress Kedai Biru", "Staf Toko Biru", "Dokter Apotek Biru",
+    "Ke toko ini lagi ya!",
+])
+def test_roles_and_invitations_are_not_shops(name):
+    result = read_receipt(f"Pembayaran Berhasil\n{name}\nTotal Rp25.000")
+    assert not result.is_clear
+    assert result.merchant is None
+
+
+@pytest.mark.parametrize("ride", ["GrabBike Receipt", "Trip summary", "Gojek"])
+def test_ride_destination_is_not_a_shop(ride):
+    result = read_receipt(f"{ride}\nPayment Successful\nKe: Apotek Biru\nTotal IDR 16,000")
+    assert not result.is_clear
+    assert result.merchant is None
+
+
+@pytest.mark.parametrize("detail", [
+    "Kode Unik 345", "Cashback Rp2.000\n30 Nov 2026", "0001-01-01", "31 Des 1999",
+])
+def test_uncertain_amount_or_date_needs_confirmation(detail):
+    assert not read_receipt(f"{PAID}\n{detail}").is_clear
+
+
+@pytest.mark.parametrize("amount", ["Rp0.500", "IDR 01,500"])
+def test_grouped_amount_cannot_start_with_zero(amount):
+    assert not read_receipt(f"Pembayaran Berhasil\nToko Biru\nTotal {amount}").is_clear
+
+
+@pytest.mark.parametrize("detail", [
+    "Cashback Rp2.000\nTanggal transaksi 30 Nov 2026", "2000-01-01", "No. Ref 345",
+])
+def test_explicit_payment_details_stay_clear(detail):
+    assert read_receipt(f"{PAID}\n{detail}").is_clear
+
+
+@pytest.mark.parametrize("shop", ["Bakso Mini", "Soto Selatan", "Bubur Lemon", "Mie Bayam"])
+def test_food_stall_after_success_is_a_shop(shop):
+    result = read_receipt(f"Pembayaran Berhasil\n{shop}\nTotal Rp25.000")
+    assert result.is_clear
+    assert result.merchant == shop
+
+
+@pytest.mark.parametrize("app", ["Tokopedia", "Shopee"])
+def test_marketplace_header_keeps_the_actual_shop(app):
+    result = read_receipt(f"{app}\n{PAID}")
+    assert result.is_clear
+    assert result.merchant == "Kedai Biru"
+
+
+@pytest.mark.parametrize("target", ["Flazz", "GoPay", "DANA", "BRIZZI"])
+def test_wallet_alone_after_success_is_not_a_shop(target):
+    assert not read_receipt(f"Pembayaran Berhasil\n{target}\nTotal Rp50.000").is_clear
+
+
+def test_balance_does_not_hide_the_payment_date():
+    result = read_receipt(f"{PAID}\nSaldo Rp80.000\n27/12/26")
+    assert result.is_clear
+    assert result.spent_on == date(2026, 12, 27)

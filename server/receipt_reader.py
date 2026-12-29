@@ -20,8 +20,8 @@ def rx(pattern):
 EMOJI = r"[\U0001F300-\U0001FAFF\ufe0f✅]"
 TX_WORD = r"pembayaran|transaksi|payment|transaction"
 MONEY = rx(
-    rf"(?:rp\.?|idr)? *(?:([0-9]{{1,3}}(?:\.[0-9]{{3}})+)(?:,00)?|"
-    rf"([0-9]{{1,3}}(?:,[0-9]{{3}})+)(?:\.00)?|([0-9]+)([.,]00)?)(?: *{EMOJI}+)?")
+    rf"(?:rp\.?|idr)? *(?:([1-9][0-9]{{0,2}}(?:\.[0-9]{{3}})+)(?:,00)?|"
+    rf"([1-9][0-9]{{0,2}}(?:,[0-9]{{3}})+)(?:\.00)?|([0-9]+)([.,]00)?)(?: *{EMOJI}+)?")
 CURRENCY = rx(r"(?:rp\.?|idr)(?![a-z])")
 GROUPED = re.compile(r"[.,][0-9]{3}(?!\d)")
 BAD_NUM = re.compile(r"(?:^| )\d[\d.,]{2,}$")
@@ -40,17 +40,18 @@ DATE_HINT = rx(
 SUCCESS = rx(
     rf"(?:{EMOJI}| )*(?:(?:struk|bukti|status|{TX_WORD}|transfer|qris|qr|pesanan)[ :=]+){{0,4}}(?:(?:anda|is) )?"
     rf"(?:berhasil|sukses|lunas|paid|approved|disetujui|success(?:ful)?|completed|selesai)"
-    rf"(?: (?:diproses|{TX_WORD}|with card))?[!. {EMOJI[1:]}*")
+    rf"(?: (?:diproses|{TX_WORD}|with card))?(?:[!. ]|{EMOJI})*")
 # Words that mean the receipt is not a completed expense.
 BLOCKED = rx(
     r"\b(?:konfirmasi|masukkan pin|geser untuk bayar|lanjutkan pembayaran|bayar sekarang|pay now|payment required|"
-    r"dp|uang muka|down payment|cicilan|angsuran|install?ment|paylater|kasbon|tenor|s?pinjam\w*|loan|dana tunai|"
+    r"dp|uang muka|down payment|cicilan|angsuran|install?ment|"
+    r"\w*pay[ -]?later|kredivo|akulaku|indodana|home ?credit|kasbon|tenor|s?pinjam\w*|loan|dana tunai|"
     r"pembatalan|kembali dana|koreksi kredit|batas pembayaran|payment deadline|nota sementara|proforma|"
     r"isi ulang|(?:tambah|penambahan) saldo|(?:tarik|penarikan) (?:saldo|dana)|cash ?out|withdrawal|"
-    r"terima (?:uang|dana|transfer|pembayaran)|(?:dana|transfer|pembayaran) diterima|saldo (?:masuk|bertambah)|"
+    r"terima (?:uang|dana|transfer|pembayaran)|(?:dana|transfer|pembayaran|uang|qris) diterima|saldo (?:masuk|bertambah)|"
     r"pemasukan|incoming|refund|pengembalian|dikembalikan|reversal|void|retur|top[ -]?up|isi saldo|"
     r"saldo berhasil ditambahkan|(?:tarik|penarikan) tunai|setor(?:an| tunai)|pencairan|gaji|"
-    r"(?:dana|uang|transfer) masuk|diterima dari|(?:uang|qris|pembayaran qris) diterima|menerima uang|"
+    r"(?:dana|uang|transfer) masuk|diterima dari|menerima uang|"
     r"gagal|(?:di)?batal(?:kan)?|menunggu|menanti|pending|failed|unsuccessful|(?:di|ter)tunda|ditangguhkan|"
     r"dalam (?:proses|verifikasi)|(?<!tanggal )k[ea]daluw?arsa|expired|cancell?ed|ditolak|declined|denied|"
     r"(?<!berhasil )diproses|unpaid|belum|tidak|not|false|time ?out|perlu (?:dibayar|pembayaran)|deferred|"
@@ -61,43 +62,51 @@ ADVICE = rx(
     r"(?:pembayaran|transaksi|payment) (?:masih |is )?(?:gagal|dibatalkan|ditolak|tertunda|failed|rejected)"
     r"(?:, (?:hubungi kami|cek saldo|periksa saldo|cek riwayat|call us))?")
 SHOP = rx(
-    r"\b(?:warung|kedai|toko|kopi|coffee|kafe|kantin|kios|bakmi|rumah makan|angkringan|mart|apotek|"
-    r"laundry|bakery|fotokopi|warteg|depot|parkir|parking|spbu|tea house|indomaret|alfamart|familymart|"
+    r"\b(?:warung|kedai|toko|kopi|coffee|kafe|kantin|kios|bakmi|bakso|soto|bubur|mie|mi ayam|"
+    r"rumah makan|angkringan|mart|apotek|laundry|bakery|fotokopi|warteg|depot|parkir|parking|spbu|tea house|indomaret|alfamart|familymart|"
     r"super indo|pertamina|solaria|marugame udon|yoshinoya|goride|transjakarta|martabak)\b")
 PRIVATE = rx(
-    r"\b(?:pasien|petugas|pelayan|pramuniaga|cashier|passenger|from|paid by|(?:no\.?|nomor) ?hp|telp|phone|pemesan|"
+    r"\b(?:barista|waiter|waitress|operator|staff?|owner|dokter|"
+    r"pasien|petugas|pelayan|pramuniaga|cashier|passenger|from|paid by|(?:no\.?|nomor) ?hp|telp|phone|pemesan|"
     r"pelanggan|customer|payer|buyer|pembeli|pembayar(?!an)|penumpang|driver|kurir|mitra pengemudi|pengantar|"
     r"kasir|pengirim|pengguna|pemilik|pemegang|member|nasabah|pendaftar|pengaju|atas nama|a\.? *n\b|"
     r"diantar oleh|dibayar oleh|dikirim ke|tujuan|titik jemput|alamat|patokan|akun|rek(?:ening)?\b|telepon|"
     r"penerima|nama\b|kartu|catatan|pesan|memo|keterangan|dari\b|sender|wa\b|penanggung jawab|"
     r"jalan\b|jln?\.?\b|ponsel|email|handphone|kontak)")
+STORED_VALUE = (
+    r"flazz|e[ -]?money|brizzi|tap[ -]?cash|jak[ -]?card|e[ -]?wallet|"
+    r"ovo|go ?pay|shopee ?pay|dana|link ?aja|grab ?pay|i\.saku|sakuku")
+WALLET_OR_CARD = rx(rf"\b(?:{STORED_VALUE})\b")
 METHODS = (
-    r"qris|kartu(?: debit| kredit)?|(?:debit|credit) card|debit(?: bca)?|e-wallet|"
-    r"ovo(?: cash| points)?|gopay|shopeepay|dana|linkaja|bca|mandiri|bri|bni|seabank")
+    r"qris|kartu(?: debit| kredit)?|(?:debit|credit) card|debit(?: bca)?|"
+    rf"ovo (?:cash|points)|{STORED_VALUE}|bca|mandiri|bri|bni|seabank")
 TENDER = rx(
     rf"(?:(?:di)?bayar (?:dengan |via |pakai |menggunakan )?|paid (?:with |by )?)?"
     rf"(?:{METHODS})(?=$|[ :=–—]|rp|idr)[ :=–—]*(.*)")
+RIDE = rx(r"grab(?:bike)?(?: receipt)?|gojek|goride|trip summary")
 HEADER = rx(
-    r"gojek|gofood|grab(?:food|bike|pay)?(?: receipt)?|shopeefood|bca mobile|brimo|m-bca|livin' mandiri|"
+    r"tokopedia|shopee|gojek|gofood|grab(?:food|bike|pay)?(?: receipt)?|shopeefood|bca mobile|brimo|m-bca|livin' mandiri|"
     r"(?:bukti|struk|rincian|detail) (?:pembayaran|transaksi|bayar|penjualan|pesanan)(?: qris)?|"
     r"(?:pembayaran|bayar) qris|trip summary|terima kasih|kartu (?:[*x•#]+ ?)?[0-9]{4}|"
     r"total[ :=]+(?:(?:items?|qty)[ :=]+\d{1,3}|\d{1,3} (?:items?|qty))")
+# Only count familiar item lines with a quantity or price we can verify.
 ITEM = rx(r"(?:(\d{1,3}) *[x×] )?(roti|teh|latte|pena|nasi|soto) (?:(\d{1,3}) *[x×] )?(.+)")
 LABELS = {
-    "reference": r"(?:no\.?|nomor|kode) (?:ref(?:erensi)?|pesanan|kartu|pembayaran|booking|transaksi|unik|nmid)|"
+    "reference": r"(?:no\.?|nomor|kode) (?:ref(?:erensi)?|pesanan|kartu|pembayaran|booking|transaksi|nmid)|"
                  r"ref(?:erence|erensi)?(?: number)?|transaction id|id transaksi|merchant (?:id|number)|nmid",
     "merchant": r"nama toko|toko(?=$| *[:=–—]| - )|(?:nama )?merchant|(?:di)?bayar ke|paid to",
     "recipient": r"(?:nama )?penerima(?! barang)|beneficiary|kepada|ke",
     "other_date": r"(?:tanggal |waktu )?(?:cetak|pengiriman|pengantaran|kedaluwarsa|kadaluarsa)|"
                   r"(?:(?:promo:?|voucher|kupon|masa) )?berlaku (?:sampai|hingga|s/d)|valid until|expiry date",
-    "uncertain": r"detail kartu|harga item|sisa saldo \d|tanggal (?:jatuh tempo|promo|akhir promo|lahir)|"
+    "uncertain": r"kode unik|detail kartu|harga item|sisa saldo \d|tanggal (?:jatuh tempo|promo|akhir promo|lahir)|"
                  r"delivery (?:estimate|eta)|waktu kedatangan|batas (?:pembayaran|penukaran voucher|pemakaian)|payment deadline|"
                  r"jatuh tempo|masa berlaku(?: voucher)?|pengambilan barang|jadwal berikutnya|diskon berakhir",
     "unit": r"harga satuan",
     "tx": r"(?:tanggal|tgl\.?) (?:transaksi|pembayaran|pesanan)|waktu transaksi|(?:transaction|payment) date",
     "date": r"(?:info )?(?:tanggal|tgl\.?|waktu)|date|time",
     "method": r"metode pembayaran|payment method|sumber dana",
-    "balance": r"(?:sisa |your )?(?:saldo|balance)(?: (?:awal|akhir|tersisa|kamu))?|(?:bonus )?cashback|"
+    "cashback": r"(?:bonus )?cashback",
+    "balance": r"(?:sisa |your )?(?:saldo|balance)(?: (?:awal|akhir|tersisa|kamu))?|"
                r"(?:jumlah )?poin(?: anda)?|koin(?: shopee(?: didapat)?)?|(?:kamu )?hemat|(?:limit|batas) harian",
     "tax": r"(?:nilai )?(?:pajak|ppn|pb1|tax)",
     "discount": r"(?:total )?(?:diskon(?: member)?|discount|potongan(?: diskon| member| ongkir)?|voucher|promo|kupon)",
@@ -146,15 +155,17 @@ def parse_date(value):
 
 
 def valid_name(value):
-    if not value.isprintable() or re.search(r"[:=/@*•●#+]|xx|\d[.,]\d", value, re.I):
+    if not value.isprintable() or re.search(r"[:=/@*•●#+!]|xx|\d[.,]\d", value, re.I):
         return False
+    words = value.replace("_", " ")
     station = re.fullmatch(r"[A-Za-z ]*SPBU \d{2}-\d{5}", value, re.I)
     if not station and sum(char.isdigit() for char in value) > 2:
         return False
     return (
         any(char.isalpha() for char in value)
-        and not PRIVATE.search(value.replace("_", " ")) and not DATE_HINT.search(value)
+        and not PRIVATE.search(words) and not DATE_HINT.search(value)
         and not CURRENCY.search(value) and not HEADER.fullmatch(value) and not SUCCESS.fullmatch(value)
+        and not WALLET_OR_CARD.search(words)
         and not TENDER.fullmatch(value) and not LABEL.match(value) and not ADVICE.fullmatch(value)
         and not re.search(r"\b(?:total|transaksi|status|metode|pembayaran|transfer|jumlah|bank|cashback|promo)\b",
                           value, re.I)
@@ -218,6 +229,10 @@ def pair_columns(lines):
 def read_shop(rows):
     labels = {value.removeprefix("- ") for kind, value in rows if kind in ("merchant", "recipient")}
     shops = [value for kind, value in rows if kind == "shop"]
+    if any(kind == "recipient" for kind, _ in rows) and any(
+        RIDE.fullmatch(value) for kind, value in rows if kind in ("header", "shop")
+    ):
+        return None, False
     if labels:
         name = next(iter(labels))
         if len(labels) == 1 and valid_name(name):
@@ -230,6 +245,8 @@ def read_shop(rows):
 
 
 def ambiguous_heading(kind, value):
+    if kind == "cashback":
+        return True
     if kind == "reference":
         return not known_detail(kind, value)
     return re.match(r"masa|promo|estimasi|batas|jatuh|delivery|pesan(?: tanpa nilai)?[: -]*$|s/d|\d+:\d+", value, re.I)
@@ -242,7 +259,7 @@ def read_date(rows):
         if kind not in dates:
             continue
         day = parse_date(value)
-        if not day or (kind == "date" and index and ambiguous_heading(*rows[index - 1])):
+        if not day or day.year < 2000 or (kind == "date" and index and ambiguous_heading(*rows[index - 1])):
             valid = False
         else:
             dates[kind].add(day)
@@ -261,7 +278,7 @@ def known_detail(kind, value):
         return bool(re.fullmatch(rf"(?:saldo )?(?:{METHODS}|tunai|cash|saldo|card)", value, re.I))
     if kind == "reference":
         return bool(re.fullmatch(r"[\w-]+", value) and not CURRENCY.search(value) and not DATE_HINT.search(value))
-    if kind == "balance":
+    if kind in ("balance", "cashback"):
         return parse_amount(value) is not None
     if kind in ("fee", "discount", "tax"):
         return not parse_date(value)
@@ -278,6 +295,8 @@ def has_purchase(rows, lines):
         return any(kind == "recipient" and SHOP.search(value) for kind, value in rows)
     if kinds & {"merchant", "shop"} or {"cash", "change"} <= kinds:
         return True
+    if any(WALLET_OR_CARD.fullmatch(line) for line in lines):
+        return False
     return any(kind in ("success", "header") and re.search(
         r"\b(?:pembayaran|payment|qris|penjualan)\b", value, re.I) for kind, value in rows)
 
@@ -299,6 +318,7 @@ def add_adjustment(numbers, kind, value):
     if amount is None or (amount and numbers["tender"]):
         return False
     if amount:
+        # Keep the printed total for review when tax follows cash and change.
         if kind != "tax" or not numbers["change"]:
             numbers["base"].extend(numbers.pop("total", []))
         numbers["adjustment"].append(-amount if kind == "discount" else amount)

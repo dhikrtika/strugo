@@ -1,10 +1,12 @@
 import json
 import logging
+import secrets
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from threading import Barrier
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from cryptography import x509
@@ -79,6 +81,51 @@ def login(token, **extra):
     return client.post("/v1/auth/google", json={"id_token": token, **extra})
 
 
+def database_time(value):
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value
+
+
+def test_database_time_preserves_the_instant():
+    expected = datetime.fromisoformat("2027-01-27T05:00:00Z")
+    assert database_time(datetime.fromisoformat("2027-01-27T13:00:00+08:00")) == expected
+    assert database_time(datetime(2027, 1, 27, 5)) == expected
+
+
+def test_login_uses_32_random_bytes(db, google_token):
+    expected = secrets.token_urlsafe(32)
+    with patch("secrets.token_urlsafe", return_value=expected) as generate:
+        response = login(google_token())
+
+    generate.assert_called_once_with(32)
+    assert response.json()["token"] == expected
+
+
+def test_login_waits_for_google_before_database_checkout(db, google_token, monkeypatch):
+    calls = []
+    download = Request.__call__
+
+    def track_download(*args, **kwargs):
+        response = download(*args, **kwargs)
+        calls.append("google")
+        return response
+
+    def checkout(*args):
+        calls.append("database")
+
+    monkeypatch.setattr(Request, "__call__", track_download)
+    event.listen(engine, "checkout", checkout)
+    try:
+        response = login(google_token())
+    finally:
+        event.remove(engine, "checkout", checkout)
+
+    assert response.status_code == 200
+    assert calls[0] == "google"
+    assert "database" in calls
+
+
 def test_successful_login_does_not_log_tokens(db, google_token, caplog):
     caplog.set_level(logging.DEBUG)
     token = google_token()
@@ -107,7 +154,7 @@ def test_login_saves_only_hash_and_expires_in_30_days(db, google_token):
     assert user.google_sub == "user-a"
     assert session.user_id == user.id
     assert session.token_hash == sha256(body["token"].encode()).hexdigest()
-    assert session.expires_at.replace(tzinfo=UTC) == expires
+    assert database_time(session.expires_at) == expires
 
 
 def test_only_sub_identifies_users(db, google_token):
@@ -259,7 +306,7 @@ def test_current_user_and_fixed_expiry(db, google_token):
     token_hash = sha256(session["token"].encode()).hexdigest()
     saved = db.query(LoginSession).filter_by(token_hash=token_hash).one()
     expiry = datetime.fromisoformat(session["expires_at"])
-    assert saved.expires_at.replace(tzinfo=UTC) == expiry
+    assert database_time(saved.expires_at) == expiry
 
 
 def test_bad_authorization_keeps_valid_session(db, google_token, caplog):
@@ -287,6 +334,7 @@ def test_expired_session(db, google_token, monkeypatch, seconds):
 def test_logout_only_ends_current_session(db, google_token, monkeypatch):
     first = login(google_token()).json()
     second = login(google_token()).json()
+    other = login(google_token(sub="other-user")).json()
     expiry = datetime.fromisoformat(first["expires_at"])
     monkeypatch.setattr(auth, "utc_now", lambda: expiry - timedelta(microseconds=1))
 
@@ -294,6 +342,8 @@ def test_logout_only_ends_current_session(db, google_token, monkeypatch):
     assert response.status_code == 204
     assert response.content == b""
     assert_invalid_session(logout(first["token"]))
-    assert db.query(LoginSession).count() == 1
+    assert db.query(LoginSession).count() == 2
     assert logout(second["token"]).status_code == 204
+    assert db.query(LoginSession).count() == 1
+    assert logout(other["token"]).status_code == 204
     assert db.query(LoginSession).count() == 0

@@ -4,15 +4,17 @@ from datetime import timedelta
 from functools import partial
 from hashlib import sha256
 
-from fastapi import HTTPException
+from fastapi import Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.auth.exceptions import GoogleAuthError, TransportError
-from google.auth.transport.requests import Request
+from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from config import settings
+from database import get_db
 from models import LoginSession, User, utc_now
 
 
@@ -23,7 +25,7 @@ def verify_google_token(token: str) -> str:
 
     try:
         claims = id_token.verify_oauth2_token(
-            token, partial(Request(), timeout=5), audience=settings.google_client_id
+            token, partial(GoogleRequest(), timeout=5), audience=settings.google_client_id
         )
     except TransportError:
         raise HTTPException(500) from None
@@ -65,3 +67,28 @@ def create_session(db: Session, user: User):
     )
     db.commit()
     return {"token": token, "expires_at": expires_at.isoformat().replace("+00:00", "Z")}
+
+
+def get_session_hash(
+    request: Request, credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer())
+) -> str:
+    if len(request.headers.getlist("authorization")) != 1:
+        raise HTTPException(401, headers={"WWW-Authenticate": "Bearer"})
+    return hash_token(credentials.credentials)
+
+
+def get_current_user(
+    token_hash: str = Depends(get_session_hash), db: Session = Depends(get_db)
+) -> User:
+    # Compare in SQL so SQLite never returns a naive datetime for this check.
+    user = db.scalar(
+        select(User)
+        .join(LoginSession)
+        .where(
+            LoginSession.token_hash == token_hash,
+            LoginSession.expires_at > utc_now(),
+        )
+    )
+    if user is None:
+        raise HTTPException(401, headers={"WWW-Authenticate": "Bearer"})
+    return user

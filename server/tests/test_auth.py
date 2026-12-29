@@ -9,12 +9,14 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from google.auth import crypt, jwt
 from google.auth.exceptions import TransportError
 from google.auth.transport.requests import Request
 from sqlalchemy import event
 
+import auth
 from config import settings
 from database import engine
 from main import app
@@ -196,3 +198,73 @@ def test_google_unreachable(monkeypatch, google_token, caplog):
     assert response.status_code == 500
     assert response.json()["error"]["code"] == "server_error"
     assert token not in response.text + caplog.text
+
+
+def logout(token):
+    return client.delete("/v1/auth/session", headers={"Authorization": f"Bearer {token}"})
+
+
+def assert_invalid_session(response):
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+    error = response.json()["error"]
+    assert error["code"] == "invalid_session"
+    assert error["message"]
+    assert "fields" not in error
+
+
+def test_current_user_and_fixed_expiry(db, google_token):
+    protected = FastAPI()
+
+    @protected.get("/")
+    def current_user(user: User = Depends(auth.get_current_user)):
+        return user.google_sub
+
+    login(google_token(sub="other-user"))
+    session = login(google_token()).json()
+    headers = {"Authorization": "bEaReR  " + session["token"]}
+    response = TestClient(protected).get("/", headers=headers)
+
+    assert response.status_code == 200
+    assert response.json() == "user-a"
+    token_hash = sha256(session["token"].encode()).hexdigest()
+    saved = db.query(LoginSession).filter_by(token_hash=token_hash).one()
+    expiry = datetime.fromisoformat(session["expires_at"])
+    assert saved.expires_at.replace(tzinfo=UTC) == expiry
+
+
+def test_bad_authorization_keeps_valid_session(db, google_token, caplog):
+    token = login(google_token()).json()["token"]
+    values = ["", "Bearer", "Bearer unknown", f"Basic {token}", f"Bearer {token} extra"]
+    for value in values:
+        response = client.delete("/v1/auth/session", headers={"Authorization": value})
+        assert_invalid_session(response)
+        assert token not in response.text + caplog.text
+
+    duplicate = [("Authorization", f"Bearer {token}"), ("Authorization", "Bearer other")]
+    assert_invalid_session(client.delete("/v1/auth/session", headers=duplicate))
+    assert_invalid_session(client.delete("/v1/auth/session"))
+    assert logout(token).status_code == 204
+
+
+@pytest.mark.parametrize("seconds", [0, 1])
+def test_expired_session(db, google_token, monkeypatch, seconds):
+    session = login(google_token()).json()
+    expiry = datetime.fromisoformat(session["expires_at"])
+    monkeypatch.setattr(auth, "utc_now", lambda: expiry + timedelta(seconds=seconds))
+    assert_invalid_session(logout(session["token"]))
+
+
+def test_logout_only_ends_current_session(db, google_token, monkeypatch):
+    first = login(google_token()).json()
+    second = login(google_token()).json()
+    expiry = datetime.fromisoformat(first["expires_at"])
+    monkeypatch.setattr(auth, "utc_now", lambda: expiry - timedelta(microseconds=1))
+
+    response = logout(first["token"])
+    assert response.status_code == 204
+    assert response.content == b""
+    assert_invalid_session(logout(first["token"]))
+    assert db.query(LoginSession).count() == 1
+    assert logout(second["token"]).status_code == 204
+    assert db.query(LoginSession).count() == 0

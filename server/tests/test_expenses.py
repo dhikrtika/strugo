@@ -1,12 +1,13 @@
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
-from threading import Barrier
+from threading import Barrier, Event
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
+from sqlalchemy.orm import Session
 
 from auth import create_session, get_or_create_user
 from database import engine
@@ -349,3 +350,155 @@ def test_openapi_request_shapes():
         else:
             assert set(fields) == {"amount", "merchant", "spent_on"}
             assert not schema.get("required")
+
+
+@pytest.mark.parametrize("source", ["manual", "receipt"])
+def test_delete_only_selected_expense(db, headers, source):
+    if source == "receipt":
+        original = receipt(headers)
+        twin = client.post("/v1/receipts", headers=headers, json={
+            "request_id": str(uuid4()), "today": EXAMPLE["spent_on"],
+            "text": "Pembayaran QRIS Lunas\nTotal Rp25.000", "allow_duplicate": True,
+        }).json()
+    else:
+        original = save(headers).json()
+        twin = save(headers, request_id=str(uuid4())).json()
+    earlier = save(headers, request_id=str(uuid4()), spent_on="2024-02-29").json()
+    other = login(db, "user-b")
+    theirs = save(other).json()
+    rows = select(Expense.__table__)
+    before = set(db.execute(rows))
+
+    response = client.delete(f"{PATH}/{original['id']}", headers=headers)
+    assert response.status_code == 204
+    assert response.content == b""
+    assert set(db.execute(rows)) == {r for r in before if str(r.id) != original["id"]}
+    assert listed(headers) == {"expenses": [twin]}
+    assert listed(headers, "2024-02") == {"expenses": [earlier]}
+    assert listed(other) == {"expenses": [theirs]}
+
+
+def test_delete_unknown_foreign_and_invalid_ids(db, headers):
+    mine = save(headers).json()
+    other = login(db, "user-b")
+    theirs = receipt(other)
+    for target in (uuid4(), theirs["id"], "invalid"):
+        response = client.delete(f"{PATH}/{target}", headers=headers)
+        assert response.status_code == 404
+        assert response.json() == {"error": {
+            "code": "not_found", "message": "Halaman tidak ditemukan.",
+        }}
+    assert listed(headers) == {"expenses": [mine]}
+    assert listed(other) == {"expenses": [theirs]}
+
+
+def test_delete_authenticates_before_checking_id(db, headers):
+    original = receipt(headers)
+    session = db.scalars(select(LoginSession)).one()
+    session.expires_at = utc_now() - timedelta(seconds=1)
+    db.commit()
+    for auth in ({}, {"Authorization": "Bearer invalid"}, headers):
+        for target in (original["id"], uuid4(), "invalid"):
+            response = client.delete(f"{PATH}/{target}", headers=auth)
+            assert response.status_code == 401
+            assert response.json()["error"]["code"] == "invalid_session"
+    assert listed(login(db, "user-a")) == {"expenses": [original]}
+
+
+def test_delete_twice(headers):
+    path = f"{PATH}/{receipt(headers)['id']}"
+    first = client.delete(path, headers=headers)
+    assert first.status_code == 204
+    retry = client.delete(path, headers=headers)
+    assert retry.status_code == 404
+    assert retry.json()["error"]["code"] == "not_found"
+
+
+def test_simultaneous_deletes(headers):
+    path = f"{PATH}/{receipt(headers)['id']}"
+    ready = Barrier(10, timeout=5)
+
+    def remove(_):
+        ready.wait()
+        return client.delete(path, headers=headers).status_code
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        assert sorted(pool.map(remove, range(10))) == [204] + [404] * 9
+    assert listed(headers) == {"expenses": []}
+
+
+@pytest.mark.parametrize("phase", ["before_commit", "after_commit"])
+def test_delete_during_edit(headers, phase):
+    original = receipt(headers)
+    path = f"{PATH}/{original['id']}"
+    editing, deleted = Event(), Event()
+
+    def pause_edit(session):
+        if not editing.is_set():
+            editing.set()
+            assert deleted.wait(timeout=5)
+
+    event.listen(Session, phase, pause_edit)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            edit = pool.submit(client.patch, path, headers=headers, json={"amount": 1})
+            try:
+                assert editing.wait(timeout=5)
+                response = client.delete(path, headers=headers)
+            finally:
+                deleted.set()
+            result = edit.result()
+    finally:
+        event.remove(Session, phase, pause_edit)
+
+    assert response.status_code == 204
+    assert result.status_code in (200, 404)
+    if result.status_code == 200:
+        assert result.json() == {**original, "amount": 1}
+    else:
+        assert result.json()["error"]["code"] == "not_found"
+    assert listed(headers) == {"expenses": []}
+
+
+def test_failed_delete_commit_keeps_expense_and_allows_retry(headers, observer):
+    original = receipt(headers)
+    path = f"{PATH}/{original['id']}"
+    with observer:
+        observer.execute("BEGIN")
+        observer.execute("SELECT count(*) FROM expenses").fetchone()
+        failed = client.delete(path, headers=headers)
+        assert failed.status_code == 500
+        assert failed.json() == {"error": {
+            "code": "server_error", "message": "Ada masalah di server. Coba lagi nanti.",
+        }}
+    assert listed(headers) == {"expenses": [original]}
+    retry = client.delete(path, headers=headers)
+    assert retry.status_code == 204
+    assert listed(headers) == {"expenses": []}
+
+
+def test_delete_releases_request_id_and_preserves_sessions(db, headers):
+    original = save(headers).json()
+    second = login(db, "user-a")
+    other = login(db, "user-b")
+    sessions = select(LoginSession.__table__)
+    before = set(db.execute(sessions))
+    response = client.delete(f"{PATH}/{original['id']}", headers=headers)
+    assert response.status_code == 204
+    assert set(db.execute(sessions)) == before
+    retry = save(headers)
+    assert retry.status_code == 201
+    assert retry.json()["id"] != original["id"]
+    assert listed(second) == {"expenses": [retry.json()]}
+    assert listed(other) == {"expenses": []}
+
+
+def test_delete_openapi():
+    paths = client.get("/openapi.json").json()["paths"]
+    operation = paths[PATH + "/{id}"]["delete"]
+    param, = operation["parameters"]
+    assert (param["name"], param["in"], param["required"]) == ("id", "path", True)
+    assert param["schema"]["format"] == "uuid"
+    assert operation["security"] == [{"HTTPBearer": []}]
+    assert "requestBody" not in operation
+    assert "content" not in operation["responses"]["204"]

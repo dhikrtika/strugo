@@ -110,6 +110,24 @@ export function isValidStrictIsoTimestamp(value: string): boolean {
   return parseStrictIsoTimestampMs(value) !== null;
 }
 
+/**
+ * Strictly validates an ISO-8601 UTC timestamp requiring a real calendar date,
+ * valid wall-clock time, and an explicit UTC timezone (`Z`, `+00:00`, `-00:00`).
+ */
+export function isValidStrictUtcIsoTimestamp(value: string): boolean {
+  if (parseStrictIsoTimestampMs(value) === null) {
+    return false;
+  }
+
+  const match = STRICT_ISO_TIMESTAMP_PATTERN.exec(value.trim());
+  if (!match) {
+    return false;
+  }
+
+  const timezone = match[8];
+  return timezone === 'Z' || timezone === '+00:00' || timezone === '-00:00';
+}
+
 export function formatLocalDate(date: Date = new Date()): string {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');

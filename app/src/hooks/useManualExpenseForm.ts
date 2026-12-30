@@ -8,7 +8,12 @@ import {
   type CreateManualExpensePayload,
   type ManualExpenseRecord,
 } from '../services/expenseApi';
-import { formatAmountInput, parseAmountInput } from '../utils/amountInput';
+import { type PendingManualExpenseStorage } from '../services/pendingManualExpenseStorage';
+import {
+  formatAmountInput,
+  parseAmountInput,
+  type FormatAmountInputOptions,
+} from '../utils/amountInput';
 import {
   formatLocalDate,
   isValidCalendarDate,
@@ -30,12 +35,18 @@ export type ManualExpenseSubmissionStatus =
 export interface UseManualExpenseFormOptions {
   readonly apiUrl: string | null;
   readonly authToken: string | null;
+  readonly accountKey?: string | null;
+  readonly initialPendingSubmission?: CreateManualExpensePayload | null;
+  readonly pendingExpenseStorage?: PendingManualExpenseStorage;
   readonly createExpense?: typeof createManualExpense;
   readonly createRequestId?: () => string;
   readonly getTodayLocalDate?: () => string;
   readonly requestTimeoutMs?: number;
   readonly onSaved?: (expense: ManualExpenseRecord) => void;
   readonly onSessionExpired?: (message: string, rejectedToken: string) => void;
+  readonly onPendingSubmissionChange?: (
+    pending: CreateManualExpensePayload | null
+  ) => void;
 }
 
 export interface ManualExpenseFormController {
@@ -50,7 +61,10 @@ export interface ManualExpenseFormController {
   readonly isSubmitting: boolean;
   readonly isFormLocked: boolean;
   readonly hasUnsavedChanges: boolean;
-  readonly setAmountText: (raw: string) => void;
+  readonly setAmountText: (
+    raw: string,
+    options?: FormatAmountInputOptions
+  ) => void;
   readonly setMerchant: (value: string) => void;
   readonly setSpentOn: (value: string) => void;
   readonly selectToday: () => void;
@@ -63,6 +77,10 @@ const DEFAULT_CONFIG_ERROR_MESSAGE =
   'Alamat server belum diatur. Lengkapi EXPO_PUBLIC_API_URL terlebih dahulu.';
 const DEFAULT_AUTH_REQUIRED_MESSAGE =
   'Sesi login tidak ditemukan. Silakan masuk kembali.';
+const PERSIST_PENDING_ERROR_MESSAGE =
+  'Gagal menyimpan cadangan di HP sebelum mengirim. Coba simpan lagi.';
+const RESUMED_PENDING_MESSAGE =
+  'Catatan ini belum pasti tersimpan ke server. Coba simpan lagi untuk memastikan.';
 const MIDNIGHT_ROLLOVER_BUFFER_MS = 50;
 const MIN_ROLLOVER_DELAY_MS = 50;
 const MAX_ROLLOVER_DELAY_MS = 86_400_000 + MIDNIGHT_ROLLOVER_BUFFER_MS;
@@ -85,33 +103,51 @@ function getMsUntilNextLocalMidnight(): number {
 export function useManualExpenseForm({
   apiUrl,
   authToken,
+  accountKey = null,
+  initialPendingSubmission = null,
+  pendingExpenseStorage,
   createExpense = createManualExpense,
   createRequestId = defaultCreateRequestId,
   getTodayLocalDate = formatLocalDate,
   requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   onSaved,
   onSessionExpired,
+  onPendingSubmissionChange,
 }: UseManualExpenseFormOptions): ManualExpenseFormController {
   const [todayDate, setTodayDate] = useState<string>(() => getTodayLocalDate());
-  const [amountText, setAmountTextState] = useState('');
-  const [merchant, setMerchantState] = useState('');
-  const [spentOn, setSpentOnState] = useState<string>(() => todayDate);
+  const [amountText, setAmountTextState] = useState<string>(() =>
+    initialPendingSubmission
+      ? formatAmountInput(String(initialPendingSubmission.amount))
+      : ''
+  );
+  const [merchant, setMerchantState] = useState<string>(
+    () => initialPendingSubmission?.merchant ?? ''
+  );
+  const [spentOn, setSpentOnState] = useState<string>(
+    () => initialPendingSubmission?.spent_on ?? todayDate
+  );
   const [fieldErrors, setFieldErrors] = useState<ManualExpenseFormFieldErrors>(
     {}
   );
-  const [formError, setFormError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(() =>
+    initialPendingSubmission ? RESUMED_PENDING_MESSAGE : null
+  );
   const [submissionStatus, setSubmissionStatus] =
-    useState<ManualExpenseSubmissionStatus>('idle');
+    useState<ManualExpenseSubmissionStatus>(() =>
+      initialPendingSubmission ? 'uncertain_retry' : 'idle'
+    );
 
   const todayDateRef = useRef(todayDate);
   const amountTextRef = useRef(amountText);
   const merchantRef = useRef(merchant);
   const spentOnRef = useRef(spentOn);
-  const isDateEditedRef = useRef(false);
+  const isDateEditedRef = useRef(Boolean(initialPendingSubmission));
 
   const isSubmittingRef = useRef(false);
   const formGenerationRef = useRef(0);
-  const frozenSubmissionRef = useRef<CreateManualExpensePayload | null>(null);
+  const frozenSubmissionRef = useRef<CreateManualExpensePayload | null>(
+    initialPendingSubmission
+  );
   const abortControllerRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
 
@@ -182,7 +218,6 @@ export function useManualExpenseForm({
       mountedRef.current = false;
       formGenerationRef.current += 1;
       isSubmittingRef.current = false;
-      frozenSubmissionRef.current = null;
       abortInFlight();
     };
   }, [abortInFlight]);
@@ -224,29 +259,41 @@ export function useManualExpenseForm({
     };
   }, [refreshTodayDate]);
 
-  // Abort in-flight requests and wipe form state whenever the authenticated
-  // session changes (sign-out or account switch) to prevent cross-account leaks.
+  // Abort in-flight requests and wipe form state + pending storage whenever the
+  // authenticated session changes (sign-out or account switch) to prevent leaks.
   useEffect(() => {
     if (previousAuthTokenRef.current === normalizedAuthToken) {
       return;
     }
 
     previousAuthTokenRef.current = normalizedAuthToken;
-    resetFormState();
-  }, [normalizedAuthToken, resetFormState]);
-
-  const setAmountText = useCallback((raw: string) => {
-    if (isSubmittingRef.current || frozenSubmissionRef.current !== null) {
-      return;
+    if (pendingExpenseStorage) {
+      void pendingExpenseStorage.clear();
     }
-    const formatted = formatAmountInput(raw, amountTextRef.current);
-    amountTextRef.current = formatted;
-    setAmountTextState(formatted);
-    setFieldErrors((prev) =>
-      prev.amount ? { ...prev, amount: undefined } : prev
-    );
-    setFormError(null);
-  }, []);
+    onPendingSubmissionChange?.(null);
+    resetFormState();
+  }, [
+    normalizedAuthToken,
+    onPendingSubmissionChange,
+    pendingExpenseStorage,
+    resetFormState,
+  ]);
+
+  const setAmountText = useCallback(
+    (raw: string, options?: FormatAmountInputOptions) => {
+      if (isSubmittingRef.current || frozenSubmissionRef.current !== null) {
+        return;
+      }
+      const formatted = formatAmountInput(raw, amountTextRef.current, options);
+      amountTextRef.current = formatted;
+      setAmountTextState(formatted);
+      setFieldErrors((prev) =>
+        prev.amount ? { ...prev, amount: undefined } : prev
+      );
+      setFormError(null);
+    },
+    []
+  );
 
   const setMerchant = useCallback((value: string) => {
     if (isSubmittingRef.current || frozenSubmissionRef.current !== null) {
@@ -302,6 +349,14 @@ export function useManualExpenseForm({
     setFormError(null);
   }, [refreshTodayDate]);
 
+  const clearPersistedPending = useCallback(async () => {
+    frozenSubmissionRef.current = null;
+    if (pendingExpenseStorage) {
+      await pendingExpenseStorage.clear();
+    }
+    onPendingSubmissionChange?.(null);
+  }, [onPendingSubmissionChange, pendingExpenseStorage]);
+
   const submit = useCallback(async () => {
     // Synchronous double-tap guard before any validation or await.
     if (isSubmittingRef.current) {
@@ -321,6 +376,7 @@ export function useManualExpenseForm({
       return;
     }
 
+    const isRetryOfFrozen = frozenSubmissionRef.current !== null;
     let payloadToSend: CreateManualExpensePayload;
 
     if (frozenSubmissionRef.current !== null) {
@@ -370,21 +426,41 @@ export function useManualExpenseForm({
         merchant: trimmedMerchant,
         spent_on: trimmedDate,
       };
-      frozenSubmissionRef.current = payloadToSend;
     }
 
-    // Lock synchronously before starting the async network request.
+    // Lock synchronously before starting storage persistence or network I/O.
     isSubmittingRef.current = true;
     const generation = formGenerationRef.current;
     const submittedToken = normalizedAuthToken;
 
-    abortInFlight();
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
     setFieldErrors({});
     setFormError(null);
     setSubmissionStatus('submitting');
+
+    // Persist pending payload to secure storage BEFORE firing POST /v1/expenses.
+    if (!isRetryOfFrozen && pendingExpenseStorage && accountKey) {
+      try {
+        await pendingExpenseStorage.save(accountKey, payloadToSend);
+      } catch {
+        if (mountedRef.current && generation === formGenerationRef.current) {
+          isSubmittingRef.current = false;
+          setSubmissionStatus('idle');
+          setFormError(PERSIST_PENDING_ERROR_MESSAGE);
+        }
+        return;
+      }
+
+      if (!mountedRef.current || generation !== formGenerationRef.current) {
+        return;
+      }
+    }
+
+    frozenSubmissionRef.current = payloadToSend;
+    onPendingSubmissionChange?.(payloadToSend);
+
+    abortInFlight();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     try {
       const result = await createExpense({
@@ -412,7 +488,10 @@ export function useManualExpenseForm({
           return;
 
         case 'saved':
-          frozenSubmissionRef.current = null;
+          await clearPersistedPending();
+          if (!mountedRef.current || generation !== formGenerationRef.current) {
+            return;
+          }
           setFieldErrors({});
           setFormError(null);
           setSubmissionStatus('idle');
@@ -420,9 +499,12 @@ export function useManualExpenseForm({
           return;
 
         case 'validation_error': {
-          // Server definitively rejected without saving -> unlock editing and clear
-          // frozen submission so the next submit mints a fresh request_id.
-          frozenSubmissionRef.current = null;
+          // Server definitively rejected without saving -> clear pending storage,
+          // unlock editing, and mint a fresh request_id on the next submit.
+          await clearPersistedPending();
+          if (!mountedRef.current || generation !== formGenerationRef.current) {
+            return;
+          }
           const mappedFieldErrors: ManualExpenseFormFieldErrors = {
             ...(result.fieldErrors.amount
               ? { amount: result.fieldErrors.amount }
@@ -450,7 +532,10 @@ export function useManualExpenseForm({
         }
 
         case 'session_expired':
-          frozenSubmissionRef.current = null;
+          await clearPersistedPending();
+          if (!mountedRef.current || generation !== formGenerationRef.current) {
+            return;
+          }
           setFormError(result.message);
           setSubmissionStatus('idle');
           onSessionExpired?.(result.message, submittedToken);
@@ -458,7 +543,7 @@ export function useManualExpenseForm({
 
         case 'timeout':
         case 'network_error':
-          // Uncertain outcome -> keep payload and request_id frozen and form locked.
+          // Uncertain outcome -> keep payload and request_id frozen & persisted.
           setFormError(result.message);
           setSubmissionStatus('uncertain_retry');
           return;
@@ -468,8 +553,14 @@ export function useManualExpenseForm({
             setFormError(result.message);
             setSubmissionStatus('uncertain_retry');
           } else {
-            // Definitive non-retryable 4xx/redirect -> unlock editing and clear frozen state.
-            frozenSubmissionRef.current = null;
+            // Definitive non-retryable 4xx/redirect -> unlock editing & clear storage.
+            await clearPersistedPending();
+            if (
+              !mountedRef.current ||
+              generation !== formGenerationRef.current
+            ) {
+              return;
+            }
             setFormError(result.message);
             setSubmissionStatus('idle');
           }
@@ -485,12 +576,16 @@ export function useManualExpenseForm({
     }
   }, [
     abortInFlight,
+    accountKey,
     apiUrl,
+    clearPersistedPending,
     createExpense,
     createRequestId,
     normalizedAuthToken,
+    onPendingSubmissionChange,
     onSaved,
     onSessionExpired,
+    pendingExpenseStorage,
     requestTimeoutMs,
   ]);
 

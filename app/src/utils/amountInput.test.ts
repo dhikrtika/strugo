@@ -16,19 +16,30 @@ describe('amountInput utilities', () => {
       expect(formatAmountInput('1000000001')).toBe('1.000.000.001');
     });
 
-    it('re-formats smooth single-character typing and backspace edits on a previously valid amount', () => {
+    it('re-formats smooth single-digit typing and genuine backspace edits on a previously valid amount', () => {
       expect(formatAmountInput('25.0000', '25.000')).toBe('250.000');
-      expect(formatAmountInput('25.00', '25.000')).toBe('2.500');
-      expect(formatAmountInput('2.50', '2.500')).toBe('250');
-      expect(formatAmountInput('1.00', '1.000')).toBe('100');
+      expect(formatAmountInput('2.5000', '2.500')).toBe('25.000');
+      expect(
+        formatAmountInput('25.00', '25.000', { isBackspace: true })
+      ).toBe('2.500');
+      expect(
+        formatAmountInput('2.50', '2.500', { isBackspace: true })
+      ).toBe('250');
+      expect(
+        formatAmountInput('1.00', '1.000', { isBackspace: true })
+      ).toBe('100');
       expect(formatAmountInput('215.000', '25.000')).toBe('215.000');
     });
 
-    it('preserves invalid pasted or typed strings verbatim instead of stripping them into a different number', () => {
+    it('preserves invalid pasted or typed strings verbatim including pasting 25.00 over 25.000 without backspace', () => {
       expect(formatAmountInput('Rp25.000,00', '')).toBe('Rp25.000,00');
       expect(formatAmountInput('25.000,50', '')).toBe('25.000,50');
       expect(formatAmountInput('-5000', '')).toBe('-5000');
       expect(formatAmountInput('25.00', '')).toBe('25.00');
+      expect(formatAmountInput('25.00', '25.000')).toBe('25.00');
+      expect(
+        formatAmountInput('25.00', '25.000', { isBackspace: false })
+      ).toBe('25.00');
       expect(formatAmountInput('025.000', '')).toBe('025.000');
       expect(formatAmountInput('0.000', '')).toBe('0.000');
       expect(formatAmountInput('1,000', '')).toBe('1,000');

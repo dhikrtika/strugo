@@ -22,8 +22,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useManualExpenseForm } from '../hooks/useManualExpenseForm';
 import {
   type createManualExpense,
+  type CreateManualExpensePayload,
   type ManualExpenseRecord,
 } from '../services/expenseApi';
+import { type PendingManualExpenseStorage } from '../services/pendingManualExpenseStorage';
 import {
   colors,
   elevation,
@@ -38,7 +40,11 @@ import { formatIndonesianDate, isValidCalendarDate } from '../utils/date';
 export interface ManualExpenseScreenProps {
   readonly apiUrl: string | null;
   readonly authToken: string | null;
+  readonly accountKey?: string | null;
+  readonly initialPendingSubmission?: CreateManualExpensePayload | null;
+  readonly pendingExpenseStorage?: PendingManualExpenseStorage;
   readonly fallbackBannerMessage?: string | null;
+  readonly deferredShareNotice?: string | null;
   readonly createExpense?: typeof createManualExpense;
   readonly createRequestId?: () => string;
   readonly getTodayLocalDate?: () => string;
@@ -46,17 +52,24 @@ export interface ManualExpenseScreenProps {
   readonly onSaved: (expense: ManualExpenseRecord) => void;
   readonly onCancel: () => void;
   readonly onSessionExpired?: (message: string, rejectedToken: string) => void;
+  readonly onPendingSubmissionChange?: (
+    pending: CreateManualExpensePayload | null
+  ) => void;
 }
 
 type FocusedField = 'amount' | 'merchant' | 'spent_on' | null;
 
 const LEAVE_BLOCKED_MESSAGE =
-  'Tunggu sampai penyimpanan selesai atau pastikan statusnya dulu agar tidak terjadi data ganda.';
+  'Tunggu sebentar sampai pengiriman selesai agar tidak terjadi data ganda.';
 
 export function ManualExpenseScreen({
   apiUrl,
   authToken,
+  accountKey = null,
+  initialPendingSubmission = null,
+  pendingExpenseStorage,
   fallbackBannerMessage = null,
+  deferredShareNotice = null,
   createExpense,
   createRequestId,
   getTodayLocalDate,
@@ -64,16 +77,21 @@ export function ManualExpenseScreen({
   onSaved,
   onCancel,
   onSessionExpired,
+  onPendingSubmissionChange,
 }: ManualExpenseScreenProps) {
   const form = useManualExpenseForm({
     apiUrl,
     authToken,
+    accountKey,
+    initialPendingSubmission,
+    pendingExpenseStorage,
     createExpense,
     createRequestId,
     getTodayLocalDate,
     requestTimeoutMs,
     onSaved,
     onSessionExpired,
+    onPendingSubmissionChange,
   });
 
   const [focusedField, setFocusedField] = useState<FocusedField>(null);
@@ -85,10 +103,20 @@ export function ManualExpenseScreen({
   const amountInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const merchantInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const dateInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const lastAmountKeyWasBackspaceRef = useRef(false);
 
   const handleRequestClose = useCallback((): boolean => {
-    if (form.isFormLocked) {
+    if (form.isSubmitting) {
       setLeaveBlockedMessage(LEAVE_BLOCKED_MESSAGE);
+      return true;
+    }
+
+    // While in uncertain_retry, the pending submission is safely persisted in
+    // secure storage; allow returning to Home immediately without trapping the user.
+    if (form.submissionStatus === 'uncertain_retry') {
+      setLeaveBlockedMessage(null);
+      setIsDiscardConfirmVisible(false);
+      onCancel();
       return true;
     }
 
@@ -139,7 +167,7 @@ export function ManualExpenseScreen({
     : null;
   const isUncertainRetry = form.submissionStatus === 'uncertain_retry';
   const showLeaveBlockedNotice =
-    form.isFormLocked && leaveBlockedMessage !== null;
+    form.isSubmitting && leaveBlockedMessage !== null;
   const showDiscardConfirm = isDiscardConfirmVisible && !form.isFormLocked;
 
   return (
@@ -152,12 +180,12 @@ export function ManualExpenseScreen({
           <Pressable
             accessibilityLabel="Kembali ke beranda"
             accessibilityRole="button"
-            accessibilityState={{ disabled: form.isFormLocked }}
-            disabled={form.isFormLocked}
+            accessibilityState={{ disabled: form.isSubmitting }}
+            disabled={form.isSubmitting}
             onPress={handleRequestClose}
             style={({ pressed }) => [
               styles.backButton,
-              !form.isFormLocked && pressed
+              !form.isSubmitting && pressed
                 ? styles.backButtonPressed
                 : undefined,
             ]}
@@ -165,7 +193,7 @@ export function ManualExpenseScreen({
           >
             <Text
               style={
-                form.isFormLocked
+                form.isSubmitting
                   ? styles.backButtonTextDisabled
                   : styles.backButtonText
               }
@@ -188,6 +216,16 @@ export function ManualExpenseScreen({
               testID="manual-expense-fallback-banner"
             >
               <Text style={styles.infoBannerText}>{fallbackBannerMessage}</Text>
+            </View>
+          ) : null}
+
+          {deferredShareNotice ? (
+            <View
+              accessibilityRole="alert"
+              style={styles.infoBanner}
+              testID="manual-deferred-share-notice"
+            >
+              <Text style={styles.infoBannerText}>{deferredShareNotice}</Text>
             </View>
           ) : null}
 
@@ -230,8 +268,16 @@ export function ManualExpenseScreen({
                 onBlur={() =>
                   setFocusedField((prev) => (prev === 'amount' ? null : prev))
                 }
-                onChangeText={form.setAmountText}
+                onChangeText={(text) => {
+                  const isBackspace = lastAmountKeyWasBackspaceRef.current;
+                  lastAmountKeyWasBackspaceRef.current = false;
+                  form.setAmountText(text, { isBackspace });
+                }}
                 onFocus={() => setFocusedField('amount')}
+                onKeyPress={(event) => {
+                  lastAmountKeyWasBackspaceRef.current =
+                    event.nativeEvent.key === 'Backspace';
+                }}
                 onSubmitEditing={() => merchantInputRef.current?.focus()}
                 placeholder="0"
                 placeholderTextColor={colors.textMuted}
@@ -429,7 +475,8 @@ export function ManualExpenseScreen({
               ) : null}
               <Text style={styles.warningBannerCaption}>
                 Isian dikunci sementara agar kiriman ulang memakai data yang
-                sama dan tidak membuat data ganda.
+                sama dan tidak membuat data ganda. Kamu tetap bisa kembali ke
+                beranda dan melanjutkannya nanti.
               </Text>
             </View>
           ) : form.formError ? (

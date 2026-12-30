@@ -1,4 +1,4 @@
-import { isValidStrictIsoTimestamp } from '../utils/date';
+import { isValidStrictUtcIsoTimestamp } from '../utils/date';
 import { isUuid } from '../utils/uuid';
 import {
   createRequestAbortScope,
@@ -138,7 +138,7 @@ export function parseManualExpenseRecord(
     parsed.merchant === null ||
     parsed.source !== 'manual' ||
     !isUuid(parsed.id) ||
-    !isValidStrictIsoTimestamp(parsed.created_at)
+    !isValidStrictUtcIsoTimestamp(parsed.created_at)
   ) {
     return null;
   }

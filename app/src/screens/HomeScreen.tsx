@@ -17,7 +17,10 @@ import {
   type ManualFallbackReason,
   type ReceiptFlowState,
 } from '../hooks/useReceiptShareFlow';
-import { type ManualExpenseRecord } from '../services/expenseApi';
+import {
+  type CreateManualExpensePayload,
+  type ManualExpenseRecord,
+} from '../services/expenseApi';
 import {
   colors,
   elevation,
@@ -33,6 +36,7 @@ import { ReceiptShareView } from './ReceiptShareView';
 interface HomeScreenProps {
   readonly envResult: EnvResult;
   readonly receiptState?: ReceiptFlowState;
+  readonly pendingManualExpense?: CreateManualExpensePayload | null;
   readonly lastSavedManualExpense?: ManualExpenseRecord | null;
   readonly isSigningOut?: boolean;
   readonly onSignOut?: () => void;
@@ -45,6 +49,7 @@ interface HomeScreenProps {
     message?: string
   ) => void;
   readonly onOpenManualExpense?: () => void;
+  readonly onResumePendingManualExpense?: () => void;
   readonly onDismissManualSaved?: () => void;
 }
 
@@ -53,6 +58,7 @@ const NOOP = () => undefined;
 export function HomeScreen({
   envResult,
   receiptState = { status: 'idle' },
+  pendingManualExpense = null,
   lastSavedManualExpense = null,
   isSigningOut = false,
   onSignOut,
@@ -62,6 +68,7 @@ export function HomeScreen({
   onDismissReceipt = NOOP,
   onManualInputPress,
   onOpenManualExpense,
+  onResumePendingManualExpense,
   onDismissManualSaved,
 }: HomeScreenProps) {
   const [isLogoutConfirmVisible, setIsLogoutConfirmVisible] = useState(false);
@@ -71,6 +78,11 @@ export function HomeScreen({
     setIsLogoutConfirmVisible(false);
     onSignOut?.();
   };
+
+  const hasPendingCardVisible =
+    pendingManualExpense !== null &&
+    !isLogoutConfirmVisible &&
+    receiptState.status === 'idle';
 
   const showFloatingManualCta =
     Boolean(onOpenManualExpense) &&
@@ -177,6 +189,74 @@ export function HomeScreen({
           />
         ) : (
           <>
+            {pendingManualExpense ? (
+              <View
+                style={styles.pendingManualCard}
+                testID="home-pending-manual-card"
+              >
+                <View style={styles.pendingCardInner}>
+                  <View style={styles.pillWarning}>
+                    <View style={styles.warningDot} />
+                    <Text style={styles.pillWarningText}>Menunggu dikirim</Text>
+                  </View>
+
+                  <Text
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.75}
+                    numberOfLines={1}
+                    style={styles.savedAmount}
+                    testID="home-pending-manual-amount"
+                  >
+                    {formatRupiah(pendingManualExpense.amount)}
+                  </Text>
+
+                  <View style={styles.savedDetailList}>
+                    <View style={styles.savedDetailRow}>
+                      <Text style={styles.savedRowLabel}>Toko</Text>
+                      <Text
+                        numberOfLines={1}
+                        style={styles.savedRowValue}
+                        testID="home-pending-manual-merchant"
+                      >
+                        {pendingManualExpense.merchant}
+                      </Text>
+                    </View>
+
+                    <View style={styles.hairlineDivider} />
+
+                    <View style={styles.savedDetailRow}>
+                      <Text style={styles.savedRowLabel}>Tanggal</Text>
+                      <Text
+                        style={styles.savedRowDate}
+                        testID="home-pending-manual-date"
+                      >
+                        {formatIndonesianDate(pendingManualExpense.spent_on)}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <Text style={styles.pendingDescription}>
+                    Catatan ini belum pasti tersimpan ke server. Lanjutkan agar
+                    tidak terjadi data ganda.
+                  </Text>
+                </View>
+
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={onResumePendingManualExpense ?? onOpenManualExpense}
+                  style={({ pressed }) => [
+                    styles.buttonBase,
+                    pressed
+                      ? styles.primaryButtonPressed
+                      : styles.primaryButton,
+                  ]}
+                  testID="home-resume-pending-manual-button"
+                >
+                  <Text style={styles.primaryButtonText}>Lanjutkan simpan</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
             {lastSavedManualExpense ? (
               <View
                 style={styles.savedManualCard}
@@ -280,13 +360,27 @@ export function HomeScreen({
           accessibilityRole="button"
           onPress={onOpenManualExpense}
           style={({ pressed }) => [
-            styles.floatingCta,
+            styles.floatingCtaBase,
             { bottom: insets.bottom + spacing.lg },
-            pressed ? styles.floatingCtaPressed : undefined,
+            hasPendingCardVisible
+              ? pressed
+                ? styles.floatingCtaSecondaryPressed
+                : styles.floatingCtaSecondary
+              : pressed
+                ? styles.floatingCtaPrimaryPressed
+                : styles.floatingCtaPrimary,
           ]}
           testID="home-manual-expense-fab"
         >
-          <Text style={styles.floatingCtaText}>+ Catat manual</Text>
+          <Text
+            style={
+              hasPendingCardVisible
+                ? styles.floatingCtaSecondaryText
+                : styles.floatingCtaPrimaryText
+            }
+          >
+            + Catat manual
+          </Text>
         </Pressable>
       ) : null}
     </SafeAreaView>
@@ -335,6 +429,48 @@ const styles = StyleSheet.create({
     ...typography.body,
     color: colors.textSecondary,
     marginBottom: spacing.xl,
+  },
+  pendingManualCard: {
+    borderRadius: radii.card,
+    borderWidth: layout.hairline,
+    borderColor: colors.warningBorder,
+    backgroundColor: colors.surface,
+    padding: spacing.sm,
+    marginBottom: spacing.md,
+    gap: spacing.sm,
+  },
+  pendingCardInner: {
+    paddingHorizontal: spacing.sm,
+    paddingTop: spacing.sm,
+  },
+  pillWarning: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    borderRadius: radii.pill,
+    borderWidth: layout.hairline,
+    borderColor: colors.warningBorder,
+    backgroundColor: colors.warningSurface,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    marginBottom: spacing.sm,
+  },
+  warningDot: {
+    width: spacing.sm,
+    height: spacing.sm,
+    borderRadius: radii.pill,
+    backgroundColor: colors.warningSolid,
+  },
+  pillWarningText: {
+    ...typography.caption,
+    color: colors.warningText,
+  },
+  pendingDescription: {
+    ...typography.body,
+    color: colors.textSecondary,
+    marginTop: spacing.sm,
+    marginBottom: spacing.xs,
   },
   savedManualCard: {
     borderRadius: radii.card,
@@ -497,6 +633,16 @@ const styles = StyleSheet.create({
   buttonFlex: {
     flex: 1,
   },
+  primaryButton: {
+    backgroundColor: colors.accentPrimary,
+  },
+  primaryButtonPressed: {
+    backgroundColor: colors.accentPressed,
+  },
+  primaryButtonText: {
+    ...typography.bodyStrong,
+    color: colors.textInverse,
+  },
   secondaryButton: {
     borderWidth: layout.hairline,
     borderColor: colors.borderStrong,
@@ -521,22 +667,38 @@ const styles = StyleSheet.create({
     ...typography.bodyStrong,
     color: colors.textInverse,
   },
-  floatingCta: {
+  floatingCtaBase: {
     position: 'absolute',
     right: layout.screenMargin,
     minHeight: layout.buttonHeight,
     borderRadius: radii.pill,
-    backgroundColor: colors.accentPrimary,
     paddingHorizontal: spacing.lg,
     alignItems: 'center',
     justifyContent: 'center',
     ...elevation.floating,
   },
-  floatingCtaPressed: {
+  floatingCtaPrimary: {
+    backgroundColor: colors.accentPrimary,
+  },
+  floatingCtaPrimaryPressed: {
     backgroundColor: colors.accentPressed,
   },
-  floatingCtaText: {
+  floatingCtaPrimaryText: {
     ...typography.bodyStrong,
     color: colors.textInverse,
+  },
+  floatingCtaSecondary: {
+    backgroundColor: colors.surface,
+    borderWidth: layout.hairline,
+    borderColor: colors.borderStrong,
+  },
+  floatingCtaSecondaryPressed: {
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: layout.hairline,
+    borderColor: colors.borderStrong,
+  },
+  floatingCtaSecondaryText: {
+    ...typography.bodyStrong,
+    color: colors.textPrimary,
   },
 });

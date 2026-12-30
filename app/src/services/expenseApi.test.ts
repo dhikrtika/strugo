@@ -140,6 +140,14 @@ describe('createManualExpense (POST /v1/expenses)', () => {
       'non-ISO created_at',
       { ...SAMPLE_MANUAL_EXPENSE, created_at: '28 Des 2026' },
     ],
+    [
+      'non-UTC offset created_at (+08:00)',
+      { ...SAMPLE_MANUAL_EXPENSE, created_at: '2026-12-28T12:14:00+08:00' },
+    ],
+    [
+      'non-UTC offset created_at (-05:00)',
+      { ...SAMPLE_MANUAL_EXPENSE, created_at: '2026-12-28T01:02:10-05:00' },
+    ],
   ])(
     'rejects malformed 201 manual expense response (%s) with neutral uncertain copy',
     async (_label, badExpense) => {

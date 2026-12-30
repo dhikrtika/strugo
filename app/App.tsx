@@ -24,10 +24,16 @@ import {
 } from './src/services/authApi';
 import {
   type createManualExpense,
+  type CreateManualExpensePayload,
   type ManualExpenseRecord,
 } from './src/services/expenseApi';
 import { type GoogleSignInResult } from './src/services/googleAuth';
 import { type ImageTextExtractor } from './src/services/ocr';
+import {
+  derivePendingExpenseAccountKey,
+  getDefaultPendingManualExpenseStorage,
+  type PendingManualExpenseStorage,
+} from './src/services/pendingManualExpenseStorage';
 import {
   deleteCachedReceiptImage,
   type CachedReceiptCleanup,
@@ -51,6 +57,10 @@ const SIGNED_OUT_SHARE_NOTICE =
   'Masuk dulu untuk menyimpan struk. Setelah masuk, bagikan ulang struk ini ke Strugo.';
 const DEFAULT_FALLBACK_BANNER_MESSAGE =
   'Nominal tidak terbaca. Isi sendiri, ya.';
+const QUEUED_RECEIPT_BUSY_NOTICE =
+  'Satu struk sudah antre diproses. Bagikan ulang struk terbaru setelah form ini selesai.';
+const QUEUED_RECEIPT_ERROR_NOTICE =
+  'Gagal menerima struk baru. Struk sebelumnya tetap antre dan akan diproses setelah form selesai.';
 
 type ManualExpenseModalState =
   | { readonly open: false }
@@ -58,6 +68,7 @@ type ManualExpenseModalState =
       readonly open: true;
       readonly fallbackBannerMessage: string | null;
       readonly openedFromReceiptFallback: boolean;
+      readonly initialPendingSubmission: CreateManualExpensePayload | null;
     };
 
 type DeferredShareEvent =
@@ -69,6 +80,7 @@ export interface AppProps {
   readonly loadStoredSession?: () => Promise<AuthSession | null>;
   readonly saveStoredSession?: (session: AuthSession) => Promise<void>;
   readonly clearStoredSession?: () => Promise<boolean | void>;
+  readonly pendingExpenseStorage?: PendingManualExpenseStorage;
   readonly signInGoogleAccount?: (options: {
     readonly webClientId?: string;
   }) => Promise<GoogleSignInResult>;
@@ -98,6 +110,7 @@ export function StrugoApp({
   loadStoredSession,
   saveStoredSession,
   clearStoredSession,
+  pendingExpenseStorage,
   signInGoogleAccount,
   signOutGoogleAccount,
   loginApi,
@@ -119,6 +132,11 @@ export function StrugoApp({
   const googleWebClientId = envResult.ok
     ? envResult.env.googleWebClientId
     : undefined;
+
+  const activePendingStorage = useMemo(
+    () => pendingExpenseStorage ?? getDefaultPendingManualExpenseStorage(),
+    [pendingExpenseStorage]
+  );
 
   const initialSession = useMemo<AuthSession | null | undefined>(() => {
     if (authToken === undefined) {
@@ -170,8 +188,13 @@ export function StrugoApp({
   >(null);
   const [manualExpenseModal, setManualExpenseModal] =
     useState<ManualExpenseModalState>({ open: false });
+  const [pendingManualExpense, setPendingManualExpense] =
+    useState<CreateManualExpensePayload | null>(null);
   const [lastSavedManualExpense, setLastSavedManualExpense] =
     useState<ManualExpenseRecord | null>(null);
+  const [deferredShareNotice, setDeferredShareNotice] = useState<string | null>(
+    null
+  );
 
   const {
     hasShareIntent,
@@ -189,6 +212,7 @@ export function StrugoApp({
   const cleanupCachedImageRef = useRef(cleanupCachedImage);
   const manualExpenseOpenRef = useRef(false);
   const deferredShareRef = useRef<DeferredShareEvent | null>(null);
+  const pendingHydrationGenRef = useRef(0);
 
   manualExpenseOpenRef.current = manualExpenseModal.open;
 
@@ -199,6 +223,7 @@ export function StrugoApp({
   const discardDeferredShare = useCallback(() => {
     const pending = deferredShareRef.current;
     deferredShareRef.current = null;
+    setDeferredShareNotice(null);
     if (pending?.kind === 'image') {
       void cleanupCachedImageRef.current(pending.uri);
     }
@@ -210,18 +235,32 @@ export function StrugoApp({
     };
   }, [discardDeferredShare]);
 
+  const activeToken = authSession?.token ?? null;
+  const activeAccountKey = useMemo(
+    () => (activeToken ? derivePendingExpenseAccountKey(activeToken) : null),
+    [activeToken]
+  );
+
   const handleApiSessionExpired = useCallback(
     (message: string, rejectedToken: string) => {
       const didExpireActiveSession = handleSessionExpired(rejectedToken);
       if (didExpireActiveSession) {
+        pendingHydrationGenRef.current += 1;
         manualExpenseOpenRef.current = false;
         setManualExpenseModal({ open: false });
+        setPendingManualExpense(null);
         setLastSavedManualExpense(null);
+        void activePendingStorage.clear();
         discardDeferredShare();
         onSessionExpired?.(message, rejectedToken);
       }
     },
-    [discardDeferredShare, handleSessionExpired, onSessionExpired]
+    [
+      activePendingStorage,
+      discardDeferredShare,
+      handleSessionExpired,
+      onSessionExpired,
+    ]
   );
 
   const {
@@ -234,7 +273,7 @@ export function StrugoApp({
     reset: resetReceiptFlow,
   } = useReceiptShareFlow({
     apiUrl,
-    authToken: authSession?.token ?? null,
+    authToken: activeToken,
     extractText,
     submitReceipt,
     cleanupCachedImage,
@@ -248,6 +287,7 @@ export function StrugoApp({
   const flushDeferredShare = useCallback(() => {
     const pending = deferredShareRef.current;
     deferredShareRef.current = null;
+    setDeferredShareNotice(null);
     if (!pending) {
       return false;
     }
@@ -260,23 +300,30 @@ export function StrugoApp({
     return true;
   }, [processSharedImage, reportUnsupportedShare]);
 
-  const activeToken = authSession?.token ?? null;
   const prevAuthStatusRef = useRef(authStatus);
   const prevActiveTokenRef = useRef(activeToken);
 
-  // Clear any stale share notice, receipt state, open manual expense form, or
-  // deferred shared receipt on login, logout, or account switch transitions.
+  // Clear any stale share notice, receipt state, open manual expense form,
+  // persisted pending manual expense, or deferred shared receipt on login,
+  // logout, or account switch transitions.
   useEffect(() => {
+    const previousToken = prevActiveTokenRef.current;
     const statusChanged = prevAuthStatusRef.current !== authStatus;
-    const tokenChanged = prevActiveTokenRef.current !== activeToken;
+    const tokenChanged = previousToken !== activeToken;
+    const switchedAwayFromAccount = previousToken !== null && tokenChanged;
     prevAuthStatusRef.current = authStatus;
     prevActiveTokenRef.current = activeToken;
 
-    if (isSigningOut || authStatus !== 'signed_in' || tokenChanged) {
+    if (isSigningOut || authStatus !== 'signed_in' || switchedAwayFromAccount) {
+      pendingHydrationGenRef.current += 1;
       manualExpenseOpenRef.current = false;
       setManualExpenseModal({ open: false });
+      setPendingManualExpense(null);
       setLastSavedManualExpense(null);
       discardDeferredShare();
+      if (isSigningOut || switchedAwayFromAccount) {
+        void activePendingStorage.clear();
+      }
     }
 
     if (isSigningOut) {
@@ -290,12 +337,35 @@ export function StrugoApp({
       resetReceiptFlow();
     }
   }, [
+    activePendingStorage,
     activeToken,
     authStatus,
     discardDeferredShare,
     isSigningOut,
     resetReceiptFlow,
   ]);
+
+  // Hydrate any persisted pending manual expense for the currently signed-in account.
+  useEffect(() => {
+    if (authStatus !== 'signed_in' || isSigningOut || !activeAccountKey) {
+      return;
+    }
+
+    const gen = pendingHydrationGenRef.current + 1;
+    pendingHydrationGenRef.current = gen;
+
+    let cancelled = false;
+    void activePendingStorage.load(activeAccountKey).then((loaded) => {
+      if (cancelled || gen !== pendingHydrationGenRef.current) {
+        return;
+      }
+      setPendingManualExpense(loaded);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAccountKey, activePendingStorage, authStatus, isSigningOut]);
 
   useEffect(() => {
     if (!hasShareIntent) {
@@ -340,7 +410,16 @@ export function StrugoApp({
     // Defer incoming shared receipts while the manual expense form is open so
     // edits, in-flight submissions, and frozen request_id retries are never lost.
     if (manualExpenseOpenRef.current) {
-      discardDeferredShare();
+      // Keep the first queued receipt intact when a second share arrives; clean up
+      // the second share's cached files and notify the user.
+      if (deferredShareRef.current?.kind === 'image') {
+        for (const fileUri of allSharedFileUris) {
+          void cleanupCachedImageRef.current(fileUri);
+        }
+        setDeferredShareNotice(QUEUED_RECEIPT_BUSY_NOTICE);
+        return;
+      }
+
       if (sharedImage) {
         for (const fileUri of allSharedFileUris) {
           if (fileUri !== sharedImage.uri) {
@@ -403,7 +482,12 @@ export function StrugoApp({
       'Gagal menerima gambar dari menu Bagikan. Coba bagikan ulang gambar struk.';
 
     if (manualExpenseOpenRef.current) {
-      discardDeferredShare();
+      // Do not overwrite or discard an already-queued receipt when a new share fails.
+      if (deferredShareRef.current?.kind === 'image') {
+        setDeferredShareNotice(QUEUED_RECEIPT_ERROR_NOTICE);
+        return;
+      }
+
       deferredShareRef.current = {
         kind: 'unsupported',
         message: shareErrorMessage,
@@ -429,14 +513,17 @@ export function StrugoApp({
   }, [signInWithGoogle]);
 
   const handleSignOut = useCallback(() => {
+    pendingHydrationGenRef.current += 1;
     setSignedOutShareNotice(null);
     manualExpenseOpenRef.current = false;
     setManualExpenseModal({ open: false });
+    setPendingManualExpense(null);
     setLastSavedManualExpense(null);
+    void activePendingStorage.clear();
     discardDeferredShare();
     resetReceiptFlow();
     void signOut();
-  }, [discardDeferredShare, resetReceiptFlow, signOut]);
+  }, [activePendingStorage, discardDeferredShare, resetReceiptFlow, signOut]);
 
   const handleRetryClearStorage = useCallback(() => {
     void retryClearStoredSession();
@@ -444,24 +531,29 @@ export function StrugoApp({
 
   const handleOpenManualExpense = useCallback(() => {
     manualExpenseOpenRef.current = true;
+    setDeferredShareNotice(null);
     setManualExpenseModal({
       open: true,
       fallbackBannerMessage: null,
       openedFromReceiptFallback: false,
+      initialPendingSubmission: pendingManualExpense,
     });
-  }, []);
+  }, [pendingManualExpense]);
 
   const handleOpenManualFromFallback = useCallback(
     (_reason: ManualFallbackReason, message?: string) => {
       manualExpenseOpenRef.current = true;
+      setDeferredShareNotice(null);
       setManualExpenseModal({
         open: true,
-        fallbackBannerMessage:
-          message?.trim() || DEFAULT_FALLBACK_BANNER_MESSAGE,
+        fallbackBannerMessage: pendingManualExpense
+          ? null
+          : message?.trim() || DEFAULT_FALLBACK_BANNER_MESSAGE,
         openedFromReceiptFallback: true,
+        initialPendingSubmission: pendingManualExpense,
       });
     },
-    []
+    [pendingManualExpense]
   );
 
   const handleManualExpenseSaved = useCallback(
@@ -470,6 +562,7 @@ export function StrugoApp({
         manualExpenseModal.open && manualExpenseModal.openedFromReceiptFallback;
       manualExpenseOpenRef.current = false;
       setManualExpenseModal({ open: false });
+      setPendingManualExpense(null);
       setLastSavedManualExpense(expense);
 
       const startedDeferredShare = flushDeferredShare();
@@ -520,15 +613,22 @@ export function StrugoApp({
         isManualExpenseOpen ? (
           <ManualExpenseScreen
             key={activeToken ?? 'signed-out'}
+            accountKey={activeAccountKey}
             apiUrl={apiUrl}
             authToken={activeToken}
             createExpense={createManualExpenseApi}
             createRequestId={createRequestId}
+            deferredShareNotice={deferredShareNotice}
             fallbackBannerMessage={manualExpenseModal.fallbackBannerMessage}
             getTodayLocalDate={getTodayLocalDate}
+            initialPendingSubmission={
+              manualExpenseModal.initialPendingSubmission
+            }
             onCancel={handleManualExpenseCancel}
+            onPendingSubmissionChange={setPendingManualExpense}
             onSaved={handleManualExpenseSaved}
             onSessionExpired={handleApiSessionExpired}
+            pendingExpenseStorage={activePendingStorage}
             requestTimeoutMs={requestTimeoutMs}
           />
         ) : (
@@ -546,10 +646,12 @@ export function StrugoApp({
             onDismissReceipt={resetReceiptFlow}
             onManualInputPress={handleOpenManualFromFallback}
             onOpenManualExpense={handleOpenManualExpense}
+            onResumePendingManualExpense={handleOpenManualExpense}
             onRetryReceipt={(flowId) => {
               void retry(flowId);
             }}
             onSignOut={handleSignOut}
+            pendingManualExpense={pendingManualExpense}
             receiptState={receiptState}
           />
         )

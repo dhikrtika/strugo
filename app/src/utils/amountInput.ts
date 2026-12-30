@@ -10,6 +10,10 @@ export type AmountParseResult =
   | { readonly ok: true; readonly amount: number }
   | { readonly ok: false; readonly error: string };
 
+export interface FormatAmountInputOptions {
+  readonly isBackspace?: boolean;
+}
+
 function isValidFormattedAmount(value: string): boolean {
   return (
     PLAIN_DIGITS_PATTERN.test(value) || GROUPED_THOUSANDS_PATTERN.test(value)
@@ -27,7 +31,11 @@ function formatNormalizedDigits(digits: string): string {
  * This preserves smooth typing/backspace on formatted strings like "25.000" ->
  * "25.00" -> "2.500" without silently altering invalid pasted text.
  */
-function isSingleValidKeyboardEdit(prev: string, next: string): boolean {
+function isSingleValidKeyboardEdit(
+  prev: string,
+  next: string,
+  isBackspace: boolean
+): boolean {
   if (
     prev.length === 0 ||
     !isValidFormattedAmount(prev) ||
@@ -37,6 +45,9 @@ function isSingleValidKeyboardEdit(prev: string, next: string): boolean {
   }
 
   if (next.length === prev.length - 1) {
+    if (!isBackspace) {
+      return false;
+    }
     let diffIndex = 0;
     while (diffIndex < next.length && prev[diffIndex] === next[diffIndex]) {
       diffIndex += 1;
@@ -65,7 +76,8 @@ function isSingleValidKeyboardEdit(prev: string, next: string): boolean {
  */
 export function formatAmountInput(
   raw: string,
-  previousFormatted?: string
+  previousFormatted?: string,
+  options?: FormatAmountInputOptions
 ): string {
   if (raw.length === 0) {
     return '';
@@ -81,7 +93,11 @@ export function formatAmountInput(
 
   if (
     previousFormatted !== undefined &&
-    isSingleValidKeyboardEdit(previousFormatted, raw)
+    isSingleValidKeyboardEdit(
+      previousFormatted,
+      raw,
+      Boolean(options?.isBackspace)
+    )
   ) {
     const digitsOnly = raw.replace(/\./g, '');
     return digitsOnly.length === 0 ? '' : formatNormalizedDigits(digitsOnly);

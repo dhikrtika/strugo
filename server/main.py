@@ -1,6 +1,5 @@
 import json
 import logging
-import math
 from datetime import date
 from uuid import UUID
 
@@ -158,9 +157,8 @@ def check_keys(pairs):
         raise ValueError
 
 
-def check_number(value):
-    if not math.isfinite(float(value)):
-        raise ValueError
+def reject_constant(value):
+    raise ValueError
 
 
 def checked_json(raw: bytes) -> bytes:
@@ -168,8 +166,7 @@ def checked_json(raw: bytes) -> bytes:
     # for field types, Unicode and nesting limits.
     try:
         json.loads(
-            raw.decode("utf-8"), object_pairs_hook=check_keys,
-            parse_constant=check_number, parse_float=check_number,
+            raw.decode("utf-8"), object_pairs_hook=check_keys, parse_constant=reject_constant,
         )
     except (ValueError, RecursionError):
         raise HTTPException(422) from None

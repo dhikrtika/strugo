@@ -35,7 +35,6 @@ def headers(db):
     br'"extra":"\ud800"', br'"extra":"\udfff"', b'"extra":"\xff"',
     pytest.param(b'"extra":' + b'9' * 5000, id="huge-integer"),
     pytest.param(b'"extra":' + b'[' * 1500 + b']' * 1500, id="deep-array"),
-    b'"extra":1e9999',
 ])
 def test_bad_json_then_corrected_retry(db, headers, route, extra, caplog):
     caplog.set_level(logging.DEBUG)
@@ -64,6 +63,43 @@ def test_bad_json_then_corrected_retry(db, headers, route, extra, caplog):
     assert retry.status_code == (200 if route == "edit" else 201)
     assert retry.json()["amount"] == 4700
     assert retry.json()["spent_on"] == "2024-02-29"
+    assert db.scalars(select(Expense.amount)).all() == [4700]
+
+
+@pytest.mark.parametrize("number", ["1e309", "-1e309", "1e9999", "-1e9999"])
+def test_large_exponents_in_ignored_fields(db, headers, number):
+    extra = ',"extra":NUMBER,"nested":[{"x":NUMBER}]}'.replace("NUMBER", number)
+
+    def post(path, body):
+        raw = json.dumps({**body, "request_id": str(uuid4())})[:-1] + extra
+        saved = client.post(path, headers=headers, content=raw)
+        assert saved.status_code == 201
+        assert saved.json()["amount"] == 4700
+        return saved.json()["id"]
+
+    post(RECEIPTS, RECEIPT)
+    expense_id = post(EXPENSES, PURCHASE)
+    edited = client.patch(
+        f"{EXPENSES}/{expense_id}", headers=headers, content='{"amount":2' + extra,
+    )
+    assert edited.status_code == 200
+    assert db.execute(select(Expense.source, Expense.amount).order_by(Expense.source)).all() == [
+        ("manual", 2), ("receipt", 4700),
+    ]
+
+
+@pytest.mark.parametrize("number", ["1e309", "-1e309", "1e9999", "-1e9999"])
+def test_large_exponents_in_amount(db, headers, number):
+    body = {**PURCHASE, "request_id": str(uuid4())}
+    raw = json.dumps({**body, "amount": None}).replace("null", number)
+    post = client.post(EXPENSES, headers=headers, content=raw)
+    assert db.query(Expense).count() == 0
+    saved = client.post(EXPENSES, headers=headers, json=body)
+    edit = client.patch(f"{EXPENSES}/{saved.json()['id']}", headers=headers, content=raw)
+    for response in (post, edit):
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "validation_error"
+        assert response.json()["error"]["fields"]["amount"]
     assert db.scalars(select(Expense.amount)).all() == [4700]
 
 

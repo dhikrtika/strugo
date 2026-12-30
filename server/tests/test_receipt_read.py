@@ -338,9 +338,22 @@ def test_review_drops_date_below_other_text(client, line):
     assert read(client, PAID + line + "\n27 Des 2026\nTotal Rp25.000")[2] is None
 
 
-@pytest.mark.parametrize("line", ["15:45 WIB", "No. Ref: AB 12"])
-def test_review_keeps_date_below_clock_or_reference(client, line):
-    assert read(client, PAID + line + "\n27 Des 2026\nTotal Rp25.000")[2] == "2026-12-27"
+@pytest.mark.parametrize("line, amount", [
+    ("Kode booking: ABC123", 50000), ("Booking code: ABC123", None), ("No. Tiket: ABC123", None),
+    ("Kode pembayaran berlaku: ABC123", None), ("No. Ref: ABC123", 50000), ("Order ID: ABC123", None),
+    ("Terminal ID: 123", 50000),
+])
+def test_review_drops_show_date_below_id(client, line, amount):
+    text = f"Pembayaran berhasil\nMerchant: Bioskop Uji\nTotal Rp50.000\nFilm Langit Uji\n{line}\n29 Des 2026 19:00"
+    assert read(client, text) == (amount, "Bioskop Uji", None)
+
+
+def test_review_keeps_date_below_clock(client):
+    assert read(client, PAID + "15:45 WIB\n27 Des 2026\nTotal Rp25.000")[2] == "2026-12-27"
+
+
+def test_review_keeps_labelled_date_below_reference(client):
+    assert read(client, PAID + "No. Ref: AB 12\nTanggal transaksi: 27 Des 2026\nTotal Rp25.000")[2] == "2026-12-27"
 
 
 @pytest.mark.parametrize("line", [
@@ -491,10 +504,19 @@ def test_review_clean_number_rows(client, shop, reference, phone):
 
 @pytest.mark.parametrize("before", [
     "", "Berhasil\n", "Bukti Pembayaran QRIS\n", "Kedai Biru\n", "Total Rp25.000\n",
-    "No. Ref: A321\n", "No. Ref: AB 1234\n15:45 WIB\n", "Catatan: bungkus\nTanggal transaksi: ",
+    "Catatan: bungkus\nTanggal transaksi: ",
 ])
 def test_review_safe_date_context(client, before):
     assert read(client, before + "27 Des 2026\nSalinan")[2] == "2026-12-27"
+
+
+@pytest.mark.parametrize("text", [
+    PAID + "No. Ref: AB 12\n27 Des 2026\nTotal Rp25.000",
+    "No. Ref: A321\n27 Des 2026\nSalinan",
+    "No. Ref: AB 1234\n15:45 WIB\n27 Des 2026\nSalinan",
+])
+def test_review_drops_date_below_reference(client, text):
+    assert read(client, text)[2] is None
 
 
 def test_review_conflicting_dates_and_missing_success(client):

@@ -257,14 +257,14 @@ def ambiguous_heading(kind, value):
     return re.match(r"masa|promo|estimasi|batas|jatuh|delivery|pesan(?: tanpa nilai)?[: -]*$|s/d|\d+:\d+", value, re.I)
 
 
-def read_date(rows, is_heading=ambiguous_heading):
+def read_date(rows):
     dates = {"tx": set(), "date": set(), "other_date": set()}
     valid = True
     for index, (kind, value) in enumerate(rows):
         if kind not in dates:
             continue
         day = parse_date(value)
-        if not day or day.year < 2000 or (kind == "date" and index and is_heading(*rows[index - 1])):
+        if not day or day.year < 2000 or (kind == "date" and index and ambiguous_heading(*rows[index - 1])):
             valid = False
         else:
             dates[kind].add(day)
@@ -505,6 +505,7 @@ def review_fields(lines, rows, shop):
         if CLOCK.fullmatch(line):
             continue
         kind, value = classify(line)
+        digits = any(char.isdigit() for char in line)
         previous_safe, safe_above = safe_above, False
         if kind == "success":
             success = safe_above = True
@@ -517,7 +518,7 @@ def review_fields(lines, rows, shop):
             kind == "reference" and REFERENCE_ID.fullmatch(value) and not CURRENCY.search(value)
             and not DATE_HINT.search(value)
         ):
-            safe_above = True
+            continue
         elif kind in ("tx", "date", "other_date", "date_heading") or DATE.fullmatch(line):
             # A whole date can have an impossible day. A trailing number is a separate risk.
             stamp = DATE.fullmatch(value)
@@ -525,14 +526,13 @@ def review_fields(lines, rows, shop):
             unknown_month = month and month.isalpha() and month.lower() not in MONTHS
             if not stamp or unknown_month or re.search(r" \d+\.\d+\.\d+$", value):
                 dates.add(None)
-                if any(char.isdigit() for char in line):
+                if digits:
                     amount = None
                 continue
             day = parse_date(value)
             trusted = kind == "tx" or (line == value and previous_safe)
             dates.add(day if trusted and day and day.year >= 2000 else None)
         elif not CONTACT.fullmatch(line):
-            digits = any(char.isdigit() for char in line)
             if digits or re.search(r"\b(?:ribu|juta|rupiah)\b", line, re.I):
                 amount = None
             if REVIEW_DATE.search(line) or DATE_HINT.search(line):

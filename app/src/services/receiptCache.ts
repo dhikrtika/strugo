@@ -63,8 +63,9 @@ function normalizeLocalFileUriPath(rawUri: string): string | null {
     return null;
   }
 
+  const isFileUri = trimmed.startsWith('file://');
   let pathPart: string;
-  if (trimmed.startsWith('file://')) {
+  if (isFileUri) {
     pathPart = trimmed.slice('file://'.length);
     // Local file URIs must begin with a root slash (e.g. file:///data/...).
     if (!pathPart.startsWith('/')) {
@@ -86,18 +87,20 @@ function normalizeLocalFileUriPath(rawUri: string): string | null {
       return null;
     }
 
-    const decodedSegment = decodePathSegmentSafely(segment);
+    const normalizedSegment = isFileUri
+      ? decodePathSegmentSafely(segment)
+      : segment;
     if (
-      decodedSegment.includes('\0') ||
-      decodedSegment.includes('\\') ||
-      decodedSegment.includes('/') ||
-      decodedSegment === '.' ||
-      decodedSegment === '..'
+      normalizedSegment.includes('\0') ||
+      normalizedSegment.includes('\\') ||
+      normalizedSegment.includes('/') ||
+      normalizedSegment === '.' ||
+      normalizedSegment === '..'
     ) {
       return null;
     }
 
-    normalizedSegments.push(decodedSegment);
+    normalizedSegments.push(normalizedSegment);
   }
 
   if (normalizedSegments.length === 0) {

@@ -1,3 +1,5 @@
+import { type ShareIntent } from 'expo-share-intent';
+
 import {
   cleanupOrphanedQueuedReceiptImages,
   deleteCachedReceiptImage,
@@ -6,6 +8,10 @@ import {
   isolateCachedReceiptImage,
   type ReceiptCacheStorage,
 } from './receiptCache';
+import {
+  extractAllSharedFileUris,
+  extractSharedImage,
+} from './shareIntent';
 
 const APP_CACHE_URI = 'file:///data/user/0/com.strugo.app/cache/';
 
@@ -442,6 +448,133 @@ describe('receiptCache service', () => {
         expect(deletedUris).toEqual([
           'file:///data/user/0/com.strugo.app/cache/receipt%201.jpg',
         ]);
+      } finally {
+        jest.dontMock('expo-file-system');
+        jest.resetModules();
+      }
+    });
+
+    it('isolates and cleans up an Android-shared file literally named struk%201.jpg alone and alongside struk 1.jpg without cross-touching', async () => {
+      const literalPercentUri =
+        'file:///data/user/0/com.strugo.app/cache/struk%25201.jpg';
+      const spaceUri =
+        'file:///data/user/0/com.strugo.app/cache/struk%201.jpg';
+
+      const androidLiteralPercentIntent: ShareIntent = {
+        type: 'media',
+        text: null,
+        webUrl: null,
+        files: [
+          {
+            path: 'file:///data/user/0/com.strugo.app/cache/struk%201.jpg',
+            mimeType: 'image/jpeg',
+            fileName: 'struk%201.jpg',
+            size: 4096,
+            width: 1080,
+            height: 1920,
+            duration: null,
+          },
+        ],
+      };
+
+      const androidSpaceIntent: ShareIntent = {
+        type: 'media',
+        text: null,
+        webUrl: null,
+        files: [
+          {
+            path: 'file:///data/user/0/com.strugo.app/cache/struk 1.jpg',
+            mimeType: 'image/jpeg',
+            fileName: 'struk 1.jpg',
+            size: 4096,
+            width: 1080,
+            height: 1920,
+            duration: null,
+          },
+        ],
+      };
+
+      const existingFiles = new Set<string>([literalPercentUri]);
+      const accessedUris: string[] = [];
+
+      class MockIsolatedFile {
+        readonly uri: string;
+
+        constructor(uri: string) {
+          this.uri = uri;
+          accessedUris.push(uri);
+        }
+
+        get exists(): boolean {
+          return existingFiles.has(this.uri);
+        }
+
+        move(destination: MockIsolatedFile) {
+          existingFiles.delete(this.uri);
+          existingFiles.add(destination.uri);
+        }
+
+        delete() {
+          existingFiles.delete(this.uri);
+        }
+      }
+
+      jest.resetModules();
+      jest.doMock('expo-file-system', () => ({
+        Paths: { cache: { uri: APP_CACHE_URI } },
+        File: MockIsolatedFile,
+      }));
+
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const freshCache = require('./receiptCache') as typeof import('./receiptCache');
+
+        // Case 1: struk%201.jpg alone — must isolate and delete via struk%25201.jpg without ever probing struk%201.jpg.
+        const extractedAlone = extractSharedImage(androidLiteralPercentIntent);
+        expect(extractedAlone?.uri).toBe(literalPercentUri);
+        expect(extractAllSharedFileUris(androidLiteralPercentIntent)).toEqual([
+          literalPercentUri,
+        ]);
+
+        const isolatedAlone = await freshCache.isolateCachedReceiptImage(
+          extractedAlone!.uri,
+          'lit-only-1'
+        );
+        expect(isolatedAlone).toBe(
+          'file:///data/user/0/com.strugo.app/cache/strugo-queued-lit-only-1.jpg'
+        );
+        expect(accessedUris).not.toContain(spaceUri);
+        expect(existingFiles.has(literalPercentUri)).toBe(false);
+        expect(existingFiles.has(isolatedAlone)).toBe(true);
+
+        await expect(
+          freshCache.deleteCachedReceiptImage(isolatedAlone)
+        ).resolves.toBe(true);
+        expect(existingFiles.size).toBe(0);
+
+        // Case 2: Both struk%201.jpg (literal %20) and struk 1.jpg (space) exist together.
+        existingFiles.add(literalPercentUri);
+        existingFiles.add(spaceUri);
+
+        // Deleting struk%201.jpg MUST delete ONLY struk%25201.jpg and keep struk 1.jpg intact.
+        const extractedLiteral = extractSharedImage(
+          androidLiteralPercentIntent
+        );
+        await expect(
+          freshCache.deleteCachedReceiptImage(extractedLiteral!.uri)
+        ).resolves.toBe(true);
+        expect(existingFiles.has(literalPercentUri)).toBe(false);
+        expect(existingFiles.has(spaceUri)).toBe(true);
+
+        // Re-add literal file; operating on struk 1.jpg MUST touch ONLY struk%201.jpg and keep struk%25201.jpg intact.
+        existingFiles.add(literalPercentUri);
+        const extractedSpace = extractSharedImage(androidSpaceIntent);
+        expect(extractedSpace?.uri).toBe(spaceUri);
+        await expect(
+          freshCache.deleteCachedReceiptImage(extractedSpace!.uri)
+        ).resolves.toBe(true);
+        expect(existingFiles.has(spaceUri)).toBe(false);
+        expect(existingFiles.has(literalPercentUri)).toBe(true);
       } finally {
         jest.dontMock('expo-file-system');
         jest.resetModules();

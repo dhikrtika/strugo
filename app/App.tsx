@@ -322,12 +322,22 @@ export function StrugoApp({
   );
 
   // Sweep orphaned strugo-queued-* cache files left over from prior crashes once on mount,
-  // without interfering with any receipt queued or actively being processed during this launch.
+  // without interfering with any receipt delivered on cold launch or queued during this launch.
   useEffect(() => {
     if (hasRunStartupSweepRef.current) {
       return;
     }
     hasRunStartupSweepRef.current = true;
+
+    if (hasShareIntent) {
+      const initialSharedImage = extractSharedImage(shareIntent);
+      if (initialSharedImage) {
+        currentLaunchReceiptUrisRef.current.add(initialSharedImage.uri);
+      }
+      for (const fileUri of extractAllSharedFileUris(shareIntent)) {
+        currentLaunchReceiptUrisRef.current.add(fileUri);
+      }
+    }
 
     if (cleanupOrphanedQueuedImages) {
       void cleanupOrphanedQueuedImages();
@@ -338,8 +348,10 @@ export function StrugoApp({
     }
   }, [
     cleanupOrphanedQueuedImages,
+    hasShareIntent,
     isCurrentLaunchReceiptUri,
     receiptCacheStorage,
+    shareIntent,
   ]);
 
   useEffect(() => {
@@ -661,6 +673,13 @@ export function StrugoApp({
     }
 
     if (authStatus === 'hydrating') {
+      const pendingSharedImage = extractSharedImage(shareIntent);
+      if (pendingSharedImage) {
+        currentLaunchReceiptUrisRef.current.add(pendingSharedImage.uri);
+      }
+      for (const fileUri of extractAllSharedFileUris(shareIntent)) {
+        currentLaunchReceiptUrisRef.current.add(fileUri);
+      }
       return;
     }
 

@@ -2921,4 +2921,178 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
     ).toBeTruthy();
     expect(screen.getByLabelText('Coba lagi kirim struk')).toBeTruthy();
   });
+
+  it('does not wipe storage when a timed-out first getItemAsync resolves with corrupt JSON BEFORE Coba lagi is pressed', async () => {
+    jest.useFakeTimers({
+      doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+    });
+
+    const keyA = await derivePendingExpenseAccountKey(FAKE_TOKEN_A);
+    const storedRaw = JSON.stringify({
+      accountKey: keyA,
+      payload: {
+        request_id: FAKE_REQUEST_ID_1,
+        amount: 25000,
+        merchant: 'Fotokopi Kampus',
+        spent_on: '2026-12-29',
+      },
+    });
+
+    const hungFirstGetGate: {
+      resolve: ((value: string | null) => void) | null;
+    } = { resolve: null };
+    let storedValue: string | null = storedRaw;
+
+    const fakeStore: SecureStoreAdapter = {
+      WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
+      getItemAsync: jest.fn(
+        () =>
+          new Promise<string | null>((resolve) => {
+            hungFirstGetGate.resolve = resolve;
+          })
+      ),
+      setItemAsync: jest.fn(async (_key, value) => {
+        storedValue = value;
+      }),
+      deleteItemAsync: jest.fn(async () => {
+        storedValue = null;
+      }),
+    };
+    const realPendingStorage = createPendingManualExpenseStorage(fakeStore);
+
+    const app = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={realPendingStorage}
+      />
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fakeStore.getItemAsync).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      jest.advanceTimersByTime(5_000);
+    });
+    expect(
+      screen.getByTestId('home-pending-storage-error-card')
+    ).toBeTruthy();
+
+    // Resolve the timed-out first getItemAsync with corrupt JSON BEFORE pressing Coba lagi.
+    await act(async () => {
+      hungFirstGetGate.resolve?.('{not-valid-json');
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(fakeStore.deleteItemAsync).not.toHaveBeenCalled();
+    expect(fakeStore.setItemAsync).not.toHaveBeenCalled();
+    expect(storedValue).toBe(storedRaw);
+
+    await app.unmount();
+  });
+
+  it('protects a cold-launch strugo-queued-* shared receipt from being deleted by the startup sweep before OCR reads it', async () => {
+    const cacheDir = 'file:///data/user/0/com.strugo.app/cache/';
+    const oldOrphanUri =
+      'file:///data/user/0/com.strugo.app/cache/strugo-queued-old-orphan.jpg';
+    const coldLaunchUri =
+      'file:///data/user/0/com.strugo.app/cache/strugo-queued-cold-launch.jpg';
+
+    const sessionGate: {
+      resolve:
+        | ((session: { readonly token: string; readonly expires_at: string } | null) => void)
+        | null;
+    } = { resolve: null };
+
+    const deleteFile = jest.fn();
+    const cacheStorage: ReceiptCacheStorage = {
+      getCacheDirectoryUri: () => cacheDir,
+      deleteFile,
+      listCacheFileUris: jest.fn(() => [oldOrphanUri, coldLaunchUri]),
+    };
+
+    const extractTextMock = jest
+      .fn()
+      .mockResolvedValue('WARUNG BU SARI\nTotal Rp25.000');
+    const receiptFetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue(
+        createJsonResponse(201, {
+          id: '3f8a1b6e-5c27-4d93-a1f4-6e0b9c2d7a51',
+          amount: 25000,
+          merchant: 'WARUNG BU SARI',
+          spent_on: '2026-12-29',
+          source: 'receipt',
+          created_at: '2026-12-29T07:00:00Z',
+        })
+      );
+
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: {
+        type: 'media',
+        text: null,
+        webUrl: null,
+        files: [
+          {
+            path: coldLaunchUri,
+            mimeType: 'image/jpeg',
+            fileName: 'strugo-queued-cold-launch.jpg',
+            size: 64000,
+            width: 1080,
+            height: 1920,
+            duration: null,
+          },
+        ],
+      },
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+
+    const app = await render(
+      <StrugoApp
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        extractText={extractTextMock}
+        getTodayLocalDate={() => '2026-12-29'}
+        loadStoredSession={() =>
+          new Promise((resolve) => {
+            sessionGate.resolve = resolve;
+          })
+        }
+        pendingExpenseStorage={createTestPendingStorage()}
+        receiptCacheStorage={cacheStorage}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: receiptFetchMock })
+        }
+      />
+    );
+
+    // Startup sweep runs immediately on cold launch while session is still hydrating.
+    await waitFor(() => {
+      expect(deleteFile).toHaveBeenCalledWith(oldOrphanUri);
+    });
+    expect(deleteFile).toHaveBeenCalledTimes(1);
+    expect(deleteFile).not.toHaveBeenCalledWith(coldLaunchUri);
+
+    // Now session hydration finishes -> OCR processes coldLaunchUri cleanly!
+    await act(async () => {
+      sessionGate.resolve?.({
+        token: FAKE_TOKEN_A,
+        expires_at: '2099-01-01T00:00:00Z',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-saved')).toBeTruthy();
+    });
+    expect(extractTextMock).toHaveBeenCalledWith(coldLaunchUri);
+
+    await app.unmount();
+  });
 });

@@ -1,4 +1,7 @@
 import { type ShareIntent, type ShareIntentFile } from 'expo-share-intent';
+import { Platform } from 'react-native';
+
+import { encodeRawLocalPathToFileUri } from './receiptCache';
 
 export interface SharedReceiptImage {
   readonly uri: string;
@@ -7,6 +10,66 @@ export interface SharedReceiptImage {
 }
 
 const IMAGE_EXTENSION_PATTERN = /\.(png|jpe?g|webp|heic|heif|bmp|gif)$/i;
+
+function encodeRawPosixPathToFileUri(rawPosixPath: string): string {
+  const encodedPath = rawPosixPath
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  return `file://${encodedPath}`;
+}
+
+/**
+ * Normalizes a ShareIntentFile path into a single canonical percent-encoded file:// URI.
+ * On Android, expo-share-intent prepends "file://" onto the raw Android filePath without
+ * percent-encoding %, #, ?, or spaces; this converts raw paths once per segment while
+ * preserving already percent-encoded URIs (such as iOS URL.absoluteString) without
+ * double-encoding.
+ */
+export function normalizeSharedFileUri(file: ShareIntentFile): string | null {
+  const rawPath = file.path?.trim() ?? '';
+  if (rawPath.length === 0) {
+    return null;
+  }
+
+  // Raw absolute filesystem path without a scheme (e.g. /data/... or iOS PHAsset path).
+  if (rawPath.startsWith('/')) {
+    return encodeRawPosixPathToFileUri(rawPath);
+  }
+
+  // Non-file URIs (e.g. content:// or https://) pass through untouched.
+  if (!rawPath.startsWith('file://')) {
+    return rawPath;
+  }
+
+  const pathPart = rawPath.slice('file://'.length);
+  if (!pathPart.startsWith('/')) {
+    return rawPath;
+  }
+
+  const rawFileName = file.fileName?.trim() ?? '';
+  const lastSegment = pathPart.split('/').pop() ?? '';
+  const encodedFileName =
+    rawFileName.length > 0 ? encodeURIComponent(rawFileName) : '';
+
+  const isAlreadyEncodedByFileName =
+    rawFileName.length > 0 &&
+    lastSegment !== rawFileName &&
+    lastSegment === encodedFileName;
+  const isRawPathByFileName =
+    rawFileName.length > 0 &&
+    lastSegment === rawFileName &&
+    lastSegment !== encodedFileName;
+
+  if (
+    isRawPathByFileName ||
+    (Platform.OS === 'android' && !isAlreadyEncodedByFileName)
+  ) {
+    return encodeRawPosixPathToFileUri(pathPart);
+  }
+
+  return encodeRawLocalPathToFileUri(rawPath);
+}
 
 function isImageFile(
   file: ShareIntentFile,
@@ -36,7 +99,7 @@ export function extractSharedImage(
   }
 
   for (const file of shareIntent.files) {
-    const uri = file.path?.trim();
+    const uri = normalizeSharedFileUri(file);
     if (!uri) {
       continue;
     }
@@ -54,8 +117,8 @@ export function extractSharedImage(
 }
 
 /**
- * Returns all non-empty file URIs present on a ShareIntent so cached files can be cleaned up
- * even for unsupported or secondary shared items.
+ * Returns all non-empty canonical file URIs present on a ShareIntent so cached files can be
+ * cleaned up consistently even for unsupported or secondary shared items.
  */
 export function extractAllSharedFileUris(
   shareIntent: ShareIntent | null | undefined
@@ -66,7 +129,7 @@ export function extractAllSharedFileUris(
 
   const uris: string[] = [];
   for (const file of shareIntent.files) {
-    const uri = file.path?.trim();
+    const uri = normalizeSharedFileUri(file);
     if (uri) {
       uris.push(uri);
     }

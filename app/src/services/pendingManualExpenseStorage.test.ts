@@ -283,4 +283,61 @@ describe('pendingManualExpenseStorage', () => {
     expect(store.setItemAsync).not.toHaveBeenCalled();
     expect(storedValue).toBe(validRaw);
   });
+
+  it('does not allow queued corrupt-data cleanup (clearIfUnchanged) to run after a concurrent save() is scheduled', async () => {
+    const keyA = await derivePendingExpenseAccountKey(SAMPLE_TOKEN_A);
+    const freshPayload: CreateManualExpensePayload = {
+      request_id: '9b1d4e70-2a3c-4f88-9c12-7e6d5c4b3a21',
+      amount: 42000,
+      merchant: 'Kantin Teknik',
+      spent_on: '2026-12-30',
+    };
+
+    const corruptReadGate: {
+      resolve: ((value: string | null) => void) | null;
+    } = { resolve: null };
+    let storedValue: string | null = '{corrupt';
+    let readCount = 0;
+
+    const store: SecureStoreAdapter = {
+      WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
+      getItemAsync: jest.fn(() => {
+        readCount += 1;
+        if (readCount === 1) {
+          return new Promise<string | null>((resolve) => {
+            corruptReadGate.resolve = resolve;
+          });
+        }
+        return Promise.resolve(storedValue);
+      }),
+      setItemAsync: jest.fn(async (_key, value) => {
+        storedValue = value;
+      }),
+      deleteItemAsync: jest.fn(async () => {
+        storedValue = null;
+      }),
+    };
+
+    const storage = createPendingManualExpenseStorage(store);
+
+    // Start load(); wait until getItemAsync has been invoked.
+    const loadPromise = storage.load(keyA);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.getItemAsync).toHaveBeenCalledTimes(1);
+
+    // Resolve getItemAsync with corrupt JSON so load() queues clearIfUnchanged onto writeQueue,
+    // then schedule save(freshPayload) BEFORE clearIfUnchanged's queued callback executes.
+    corruptReadGate.resolve?.('{corrupt');
+    await Promise.resolve();
+    const savePromise = storage.save(keyA, freshPayload);
+
+    await Promise.all([loadPromise, savePromise]);
+
+    expect(store.deleteItemAsync).not.toHaveBeenCalled();
+    expect(await storage.load(keyA)).toEqual({
+      ok: true,
+      payload: freshPayload,
+    });
+  });
 });

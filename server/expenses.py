@@ -1,8 +1,10 @@
+from calendar import monthrange
 from datetime import UTC, date, timedelta
+from typing import Annotated, TypedDict
 from uuid import UUID
 
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -11,20 +13,39 @@ from models import Expense
 from receipt_reader import read_receipt
 
 
+def validate_date(value):
+    if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
+        raise ValueError("Gunakan tanggal YYYY-MM-DD.")
+    return value
+
+
+LocalDate = Annotated[date, BeforeValidator(validate_date)]
+Amount = Annotated[int, Field(strict=True, ge=1, le=1000000000)]
+Merchant = Annotated[str, StringConstraints(
+    strip_whitespace=True, min_length=1, max_length=100, pattern=r"^[^\x00]*$",
+)]
+
+
+class ExpenseRequest(TypedDict):
+    request_id: UUID
+    amount: Amount
+    merchant: Merchant
+    spent_on: LocalDate
+
+
+class ExpenseChanges(TypedDict, total=False):
+    amount: Amount
+    merchant: Merchant
+    spent_on: LocalDate
+
+
 class ReceiptRequest(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
     request_id: UUID
     text: str = Field(min_length=1, max_length=10000, pattern=r"\S", repr=False)
-    today: date
+    today: LocalDate
     allow_duplicate: StrictBool = False
-
-    @field_validator("today", mode="before")
-    @classmethod
-    def validate_today(cls, value):
-        if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
-            raise ValueError("Gunakan tanggal YYYY-MM-DD.")
-        return value
 
 
 def expense_data(expense: Expense):
@@ -53,10 +74,52 @@ def request_id_conflict(error: IntegrityError):
     return str(error.orig) == "UNIQUE constraint failed: expenses.user_id, expenses.request_id"
 
 
-def save_receipt(db: Session, user_id: int, body: ReceiptRequest):
-    previous = select(Expense).where(
-        Expense.user_id == user_id, Expense.request_id == body.request_id
+def by_request_id(user_id: int, request_id: UUID):
+    return select(Expense).where(
+        Expense.user_id == user_id, Expense.request_id == request_id
     )
+
+
+def insert_expense(db: Session, expense: Expense, previous):
+    db.add(expense)
+    try:
+        db.commit()
+    except IntegrityError as error:
+        if not request_id_conflict(error):
+            raise
+        db.rollback()
+        expense = db.scalars(previous).one()
+    return expense_data(expense)
+
+
+def save_manual(db: Session, user_id: int, body: ExpenseRequest):
+    previous = by_request_id(user_id, body["request_id"])
+    saved = db.scalar(previous)
+    if saved is not None:
+        return expense_data(saved)
+    expense = Expense(user_id=user_id, source="manual", **body)
+    return insert_expense(db, expense, previous)
+
+
+def list_expenses(db: Session, user_id: int, first: date):
+    last = first.replace(day=monthrange(first.year, first.month)[1])
+    rows = db.scalars(
+        select(Expense)
+        .where(Expense.user_id == user_id, Expense.spent_on.between(first, last))
+        .order_by(Expense.spent_on.desc(), Expense.created_at.desc(), Expense.id.desc())
+    )
+    return {"expenses": [expense_data(row) for row in rows]}
+
+
+def update_expense(db: Session, expense: Expense, changes: ExpenseChanges):
+    for field, value in changes.items():
+        setattr(expense, field, value)
+    db.commit()
+    return expense_data(expense)
+
+
+def save_receipt(db: Session, user_id: int, body: ReceiptRequest):
+    previous = by_request_id(user_id, body.request_id)
     saved = db.scalar(previous)
     if saved is not None:
         return expense_data(saved)
@@ -108,12 +171,4 @@ def save_receipt(db: Session, user_id: int, body: ReceiptRequest):
         spent_on=spent_on,
         source="receipt",
     )
-    db.add(expense)
-    try:
-        db.commit()
-    except IntegrityError as error:
-        if not request_id_conflict(error):
-            raise
-        db.rollback()
-        expense = db.scalars(previous).one()
-    return expense_data(expense)
+    return insert_expense(db, expense, previous)

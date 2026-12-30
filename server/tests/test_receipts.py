@@ -410,8 +410,27 @@ def test_receipt_lone_surrogate_is_rejected(db, headers):
 
 
 def test_receipt_controls_are_safe_to_store_and_return(db, headers):
-    response = send(headers, text="WARUNG\x00\x85UJI\nBerhasil\nTotal\tRp25.000")
+    response = send(headers, text="WARUNG \x00\x85UJI\nBerhasil\nTotal\tRp25.000")
     assert response.status_code == 201
     row = db.scalars(select(Expense)).one()
     assert response.json()["merchant"] == row.merchant == "WARUNG UJI"
     assert response.json()["amount"] == row.amount == 25000
+
+
+@pytest.mark.parametrize("prefix", [
+    "Sukses\nWARUNG UJI\nREF\tUND",
+    "Sukses\nWARUNG UJI - GA\tGAL",
+    "Sukses\nWARUNG UJI PEN\x85DING",
+    "Sukses\nWARUNG UJI CAN\rCELLED",
+    "QRIS BERHASIL\nWARUNG UJI TRANS\tFER",
+    "QRIS BERHASIL\nWARUNG UJI PAYL\tATER",
+    "QRIS BERHASIL\nWARUNG UJI SALDO MAS\tUK",
+    "QRIS BERHASIL\nMerchant: Pela\x00nggan - Nira",
+    "Sukses\nWARUNG\tUJI",
+    "Sukses\nWARUNG\x00UJI",
+])
+def test_controls_splitting_words_require_review(db, headers, prefix):
+    response = send(headers, text=prefix + "\nTotal Rp25.000")
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "amount_not_found"
+    assert db.query(Expense).count() == 0

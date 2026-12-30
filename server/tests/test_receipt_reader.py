@@ -1254,4 +1254,4 @@ def test_controls_in_numbers_act_like_spaces(detail):
 def test_controls_around_columns_preserve_receipt():
     expected = read_receipt("WARUNG UJI\nBerhasil\nTotal Rp25.000")
     assert expected.is_clear and expected.amount == 25000
-    assert read_receipt("\tWARUNG\tUJI\x00\r\n\x80Berhasil\udfff\r\n\tTotal\tRp25.000\x07") == expected
+    assert read_receipt("\tWARUNG \tUJI\x00\r\n\x80Berhasil\udfff\r\n\tTotal\tRp25.000\x07") == expected

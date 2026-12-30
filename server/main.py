@@ -27,6 +27,7 @@ from expenses import (
     ExpenseRequest,
     ReceiptRequest,
     list_expenses,
+    lock_expenses,
     save_manual,
     save_receipt,
     update_expense,
@@ -273,6 +274,7 @@ def delete_expense(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    lock_expenses(db, user.id)
     result = db.execute(
         delete(Expense).where(Expense.user_id == user.id, Expense.id == id)
     )

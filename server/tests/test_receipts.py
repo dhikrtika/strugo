@@ -207,7 +207,7 @@ def test_simultaneous_retries(db, headers):
     ready = Barrier(2, timeout=5)
 
     def wait_for_both(conn, cursor, statement, parameters, context, executemany):
-        if statement.startswith("INSERT INTO expenses"):
+        if statement == "BEGIN IMMEDIATE":
             ready.wait()
 
     event.listen(engine, "before_cursor_execute", wait_for_both)
@@ -222,27 +222,18 @@ def test_simultaneous_retries(db, headers):
     assert db.query(Expense).count() == 1
 
 
-def test_retry_saved_while_reading_is_not_a_duplicate(db, headers, monkeypatch):
-    from receipt_reader import read_receipt
-
-    def save_during_read(text):
-        with monkeypatch.context() as patch:
-            patch.setattr("expenses.read_receipt", read_receipt)
-            assert send(headers).status_code == 201
-        return read_receipt(text)
-
-    monkeypatch.setattr("expenses.read_receipt", save_during_read)
+def test_retry_saved_while_reading_is_not_a_duplicate(db, headers, miss_first_lookup):
+    assert send(headers).status_code == 201
+    miss_first_lookup()
     response = send(headers)
     assert response.status_code == 201
     assert response.json()["id"] == str(db.scalars(select(Expense)).one().id)
 
 
-def save_competing_expense(expense):
-    with engine.begin() as other:
-        other.execute(Expense.__table__.insert().values(
-            user_id=expense.user_id, request_id=expense.request_id, amount=1,
-            spent_on=expense.spent_on, source="receipt",
-        ))
+def save_competing_expense(headers, miss_first_lookup):
+    winner = send(headers, text="Pembayaran QRIS Lunas\nTotal Rp1")
+    assert winner.status_code == 201
+    miss_first_lookup()
 
 
 @pytest.mark.parametrize("code, constraint, status", [
@@ -250,9 +241,10 @@ def save_competing_expense(expense):
     ("23505", "expenses_pkey", 500),
     ("23514", "uq_expenses_user_request", 500),
 ])
-def test_postgres_request_conflict(db, headers, code, constraint, status):
+def test_postgres_request_conflict(db, headers, code, constraint, status, miss_first_lookup):
+    save_competing_expense(headers, miss_first_lookup)
+
     def fail_insert(mapper, connection, expense):
-        save_competing_expense(expense)
         driver_error = Exception()
         driver_error.sqlstate = code
         driver_error.diag = SimpleNamespace(constraint_name=constraint)
@@ -269,10 +261,10 @@ def test_postgres_request_conflict(db, headers, code, constraint, status):
         assert response.json()["id"] == str(saved.id)
 
 
-def test_other_integrity_error_stays_500_even_when_a_retry_succeeded(db, headers):
+def test_other_integrity_error_stays_500_even_when_a_retry_succeeded(db, headers, miss_first_lookup):
+    save_competing_expense(headers, miss_first_lookup)
+
     def fail_check(mapper, connection, expense):
-        # Commit the competing row, then fail the amount check on our own insert.
-        save_competing_expense(expense)
         expense.amount = 0
 
     event.listen(Expense, "before_insert", fail_check)

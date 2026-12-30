@@ -156,7 +156,7 @@ def test_simultaneous_saves(db, headers):
     ready = Barrier(2, timeout=5)
 
     def wait_for_both(conn, cursor, statement, parameters, context, executemany):
-        if statement.startswith("INSERT INTO expenses"):
+        if statement == "BEGIN IMMEDIATE":
             ready.wait()
 
     event.listen(engine, "before_cursor_execute", wait_for_both)
@@ -312,13 +312,12 @@ def test_failed_commit_keeps_database_usable(headers, observer, edit, caplog):
     assert listed(headers) == {"expenses": [retry.json()]}
 
 
-def test_other_integrity_error_is_not_a_retry(db, headers):
+def test_other_integrity_error_is_not_a_retry(db, headers, miss_first_lookup):
+    winner = save(headers, amount=1, merchant="Toko")
+    assert winner.status_code == 201
+    miss_first_lookup()
+
     def fail_check(mapper, connection, expense):
-        with engine.begin() as other:
-            other.execute(Expense.__table__.insert().values(
-                user_id=expense.user_id, request_id=expense.request_id, amount=1,
-                merchant="Toko", spent_on=expense.spent_on, source="manual",
-            ))
         expense.amount = 0
 
     event.listen(Expense, "before_insert", fail_check)

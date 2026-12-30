@@ -23,31 +23,35 @@ interface NativeTextExtractorModule {
 }
 
 /**
- * Normalizes OCR output into a single trimmed string capped at MAX_RECEIPT_TEXT_LENGTH
- * Unicode code points so multi-byte characters and emojis are never split across surrogate pairs.
+ * Normalizes OCR output into a single trimmed string without truncating it.
+ * Preserves the full text so callers can reject oversized receipts cleanly
+ * instead of cutting off amounts at the end.
  */
 export function normalizeReceiptText(
   rawText: readonly string[] | string
 ): string {
-  const joined =
+  const rawLines =
     typeof rawText === 'string'
-      ? rawText
-      : rawText
-          .map((block) => block.trim())
-          .filter((block) => block.length > 0)
-          .join('\n');
+      ? rawText.replace(/\r\n?/g, '\n').split('\n')
+      : rawText.flatMap((block) => block.replace(/\r\n?/g, '\n').split('\n'));
 
-  const trimmed = joined.trim();
-  if (trimmed.length === 0) {
-    return '';
+  return rawLines
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .join('\n')
+    .trim();
+}
+
+/**
+ * Returns true when receipt text exceeds MAX_RECEIPT_TEXT_LENGTH Unicode code
+ * points, matching the server's Python string length limit.
+ */
+export function isReceiptTextTooLong(text: string): boolean {
+  if (text.length <= MAX_RECEIPT_TEXT_LENGTH) {
+    return false;
   }
 
-  const codePoints = Array.from(trimmed);
-  if (codePoints.length > MAX_RECEIPT_TEXT_LENGTH) {
-    return codePoints.slice(0, MAX_RECEIPT_TEXT_LENGTH).join('').trim();
-  }
-
-  return trimmed;
+  return Array.from(text).length > MAX_RECEIPT_TEXT_LENGTH;
 }
 
 function loadNativeTextExtractor(): NativeTextExtractorModule {

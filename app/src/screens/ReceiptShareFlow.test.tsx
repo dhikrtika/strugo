@@ -301,6 +301,119 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
     expect(onOpenManualInput).toHaveBeenCalledWith('ocr_empty');
   });
 
+  it('opens manual fallback without calling the server when OCR text exceeds 10000 characters', async () => {
+    const amountLine = '\nTotal Rp25.000';
+    const oversizedReceiptText = `${'A'.repeat(10000 - '\nTotal Rp25'.length)}${amountLine}`;
+    expect(Array.from(oversizedReceiptText)).toHaveLength(10004);
+
+    const extractTextMock = jest.fn().mockResolvedValue(oversizedReceiptText);
+    const cleanupMock = jest.fn().mockResolvedValue(true);
+    const fetchMock = jest.fn<ReturnType<FetchLike>, Parameters<FetchLike>>();
+    const submitReceiptMock = jest.fn((options) =>
+      submitReceiptText({ ...options, fetchImpl: fetchMock })
+    );
+    const onOpenManualInput = jest.fn();
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={extractTextMock}
+        cleanupCachedImage={cleanupMock}
+        submitReceipt={submitReceiptMock}
+        onOpenManualInput={onOpenManualInput}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-manual-fallback')).toBeTruthy();
+    });
+
+    expect(cleanupMock).toHaveBeenCalledWith(FAKE_IMAGE_URI);
+    expect(submitReceiptMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(onOpenManualInput).toHaveBeenCalledWith('ocr_too_long');
+    expect(screen.getByTestId('manual-fallback-message')).toHaveTextContent(
+      /terlalu panjang/i
+    );
+    expect(screen.getByTestId('manual-fallback-open-button')).toBeTruthy();
+  });
+
+  it('counts Unicode code points for the 10000-character limit so 10000 emojis submit while 10001 emojis fall back to manual input', async () => {
+    const tenThousandEmojis = '😀'.repeat(10000);
+    expect(tenThousandEmojis.length).toBe(20000);
+    expect(Array.from(tenThousandEmojis)).toHaveLength(10000);
+
+    const acceptedExtractMock = jest.fn().mockResolvedValue(tenThousandEmojis);
+    const acceptedCleanupMock = jest.fn().mockResolvedValue(true);
+    const acceptedFetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue(createJsonResponse(201, SAVED_EXPENSE));
+
+    const acceptedRender = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={acceptedExtractMock}
+        cleanupCachedImage={acceptedCleanupMock}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: acceptedFetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-28'}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-saved')).toBeTruthy();
+    });
+    expect(acceptedCleanupMock).toHaveBeenCalledWith(FAKE_IMAGE_URI);
+    expect(acceptedFetchMock).toHaveBeenCalledTimes(1);
+    const sentBody = JSON.parse(
+      String(acceptedFetchMock.mock.calls[0][1]?.body)
+    );
+    expect(sentBody.text).toBe(tenThousandEmojis);
+    await acceptedRender.unmount();
+
+    const tooManyEmojis = '😀'.repeat(10001);
+    expect(Array.from(tooManyEmojis)).toHaveLength(10001);
+
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(FAKE_IMAGE_URI_2),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+
+    const rejectedExtractMock = jest.fn().mockResolvedValue(tooManyEmojis);
+    const rejectedCleanupMock = jest.fn().mockResolvedValue(true);
+    const rejectedFetchMock = jest.fn<
+      ReturnType<FetchLike>,
+      Parameters<FetchLike>
+    >();
+    const rejectedSubmitMock = jest.fn((options) =>
+      submitReceiptText({ ...options, fetchImpl: rejectedFetchMock })
+    );
+    const onOpenManualInput = jest.fn();
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={rejectedExtractMock}
+        cleanupCachedImage={rejectedCleanupMock}
+        submitReceipt={rejectedSubmitMock}
+        onOpenManualInput={onOpenManualInput}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-manual-fallback')).toBeTruthy();
+    });
+    expect(rejectedCleanupMock).toHaveBeenCalledWith(FAKE_IMAGE_URI_2);
+    expect(rejectedSubmitMock).not.toHaveBeenCalled();
+    expect(rejectedFetchMock).not.toHaveBeenCalled();
+    expect(onOpenManualInput).toHaveBeenCalledWith('ocr_too_long');
+  });
+
   it('handles 409 duplicate cancel without resending and confirm with allow_duplicate true', async () => {
     const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
     const fetchMock = jest

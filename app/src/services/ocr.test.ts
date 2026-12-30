@@ -1,5 +1,6 @@
 import {
   extractTextFromImage,
+  isReceiptTextTooLong,
   MAX_RECEIPT_TEXT_LENGTH,
   normalizeReceiptText,
   OcrError,
@@ -25,38 +26,60 @@ describe('ocr service', () => {
     jest.restoreAllMocks();
   });
 
-  it('normalizes OCR blocks, drops blank lines, and caps at 10000 Unicode code points', () => {
+  it('normalizes OCR blocks and strings by normalizing line endings, trimming lines, and dropping blank lines', () => {
     expect(
       normalizeReceiptText([
         '  PEMBAYARAN QRIS BERHASIL  ',
         '   ',
-        'WARUNG BU SARI',
-        'Total Rp25.000',
+        'WARUNG BU SARI\r\n\r\n  Total Rp25.000  ',
       ])
+    ).toBe('PEMBAYARAN QRIS BERHASIL\nWARUNG BU SARI\nTotal Rp25.000');
+
+    expect(
+      normalizeReceiptText(
+        '  PEMBAYARAN QRIS BERHASIL \r\n \r\n  WARUNG BU SARI \r  Total Rp25.000  '
+      )
     ).toBe('PEMBAYARAN QRIS BERHASIL\nWARUNG BU SARI\nTotal Rp25.000');
 
     expect(normalizeReceiptText(['   ', '\n\t'])).toBe('');
     expect(normalizeReceiptText('   \n  ')).toBe('');
+  });
 
-    const longText = 'A'.repeat(MAX_RECEIPT_TEXT_LENGTH + 250);
-    expect(Array.from(normalizeReceiptText(longText))).toHaveLength(
-      MAX_RECEIPT_TEXT_LENGTH
+  it('preserves full normalized OCR text over 10000 characters without truncating amounts at the end', () => {
+    const amountLine = '\nTotal Rp25.000';
+    const oversizedReceipt = `${'A'.repeat(MAX_RECEIPT_TEXT_LENGTH - '\nTotal Rp25'.length)}${amountLine}`;
+    expect(Array.from(oversizedReceipt)).toHaveLength(
+      MAX_RECEIPT_TEXT_LENGTH + 4
+    );
+
+    const normalized = normalizeReceiptText(oversizedReceipt);
+    expect(normalized).toBe(oversizedReceipt);
+    expect(normalized.endsWith('Total Rp25.000')).toBe(true);
+    expect(Array.from(normalized)).toHaveLength(MAX_RECEIPT_TEXT_LENGTH + 4);
+
+    const emoji = '🧾';
+    expect(emoji.length).toBe(2);
+    const textWithBoundaryEmoji = `${'A'.repeat(MAX_RECEIPT_TEXT_LENGTH - 1)}${emoji}TAIL`;
+    const normalizedEmoji = normalizeReceiptText(textWithBoundaryEmoji);
+
+    expect(normalizedEmoji).toBe(textWithBoundaryEmoji);
+    expect(Array.from(normalizedEmoji)).toHaveLength(
+      MAX_RECEIPT_TEXT_LENGTH + 4
     );
   });
 
-  it('truncates by Unicode code points without splitting surrogate-pair emojis at index 9999-10000', () => {
-    const emoji = '🧾';
-    expect(emoji.length).toBe(2);
-
-    const textWithBoundaryEmoji = `${'A'.repeat(MAX_RECEIPT_TEXT_LENGTH - 1)}${emoji}TAIL`;
-    const normalized = normalizeReceiptText(textWithBoundaryEmoji);
-    const codePoints = Array.from(normalized);
-
-    expect(codePoints).toHaveLength(MAX_RECEIPT_TEXT_LENGTH);
-    expect(codePoints[MAX_RECEIPT_TEXT_LENGTH - 1]).toBe(emoji);
-    // Verify no lone UTF-16 surrogates exist in the truncated output.
-    expect(normalized).not.toMatch(
-      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+  it('checks the 10000-character limit by Unicode code points', () => {
+    expect(isReceiptTextTooLong('A'.repeat(MAX_RECEIPT_TEXT_LENGTH))).toBe(
+      false
+    );
+    expect(isReceiptTextTooLong('A'.repeat(MAX_RECEIPT_TEXT_LENGTH + 1))).toBe(
+      true
+    );
+    expect(isReceiptTextTooLong('😀'.repeat(MAX_RECEIPT_TEXT_LENGTH))).toBe(
+      false
+    );
+    expect(isReceiptTextTooLong('😀'.repeat(MAX_RECEIPT_TEXT_LENGTH + 1))).toBe(
+      true
     );
   });
 

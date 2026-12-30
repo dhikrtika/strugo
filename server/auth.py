@@ -1,7 +1,6 @@
 import re
 import secrets
 from datetime import timedelta
-from functools import partial
 from hashlib import sha256
 from json import JSONDecodeError
 
@@ -13,6 +12,7 @@ from google.oauth2 import id_token
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from config import settings
 from database import get_db
@@ -22,16 +22,22 @@ from models import LoginSession, User, utc_now
 certificates = GoogleCertificates()
 
 
-def verify_google_token(token: str) -> str:
+async def verify_google_token(token: str) -> str:
     # Base64 decoders can silently skip invalid characters in the signature.
     if not re.fullmatch(r"[\w-]+\.[\w-]+\.[\w-]+", token, re.ASCII):
         raise HTTPException(401, "google_login_failed")
 
     try:
         key_id = jwt.decode_header(token).get("kid")
-        request = partial(certificates.get, key_id=key_id)
-        claims = id_token.verify_oauth2_token(
-            token, request, audience=settings.google_client_id, clock_skew_in_seconds=10
+        response = await certificates.get(
+            id_token._GOOGLE_OAUTH2_CERTS_URL, "GET", key_id=key_id
+        )
+        claims = await run_in_threadpool(
+            id_token.verify_oauth2_token,
+            token,
+            lambda url, method: response,
+            audience=settings.google_client_id,
+            clock_skew_in_seconds=10,
         )
     # google-auth wraps malformed tokens but lets certificate decoding errors through.
     except (TransportError, JSONDecodeError, UnicodeDecodeError):

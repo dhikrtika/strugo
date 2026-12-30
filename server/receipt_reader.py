@@ -432,37 +432,40 @@ OCR_SPACED = re.compile(r"\b(?:[a-zA-Z][ .-]+){2,}[a-zA-Z]\b")
 NOT_PAID = rx(
     BLOCKED.pattern + r"|\b(?:(?:di|ke|ter?)?(?:refund|cancel|void|retur|revers|reject)\w*|(?:di|ter)?batal(?:kan)?|"
     r"tertolak|(?:di|ter)(?:tahan|jadwal\w*)|charge ?back|timed?[ -]?out|bukan(?: [a-z]+)? bukti|"
-    r"fail(?:ure|ing)|processing|in progress|declining|aborted|incomplete|on hold|disputed|overdue|error|"
+    r"fail(?:ure|ing)?|processing|in progress|declining|aborted|incomplete|on hold|disputed|overdue|error|"
     rf"(?:{TX_WORD}|(?:di)?bayar) sebagian|open bill)\b")
 STATUS_ROW = rx(rf"\W*(?:(?:{TX_WORD}|pesanan|order|info) )?status\b|.*\bdana(?: [a-z]+)? ?kembali\b")
 NO_NAME = rx(
     r"(?:(?:data|info(?:rmasi)?|merchant|toko) )?(?:(?:tidak|tak|belum|tanpa|no|not|sedang)\b.*|proses|"
     r"kosong|nihil|tiada|anonim|anonymous|unknown|none|null|nil|n[. ]?a|empty|blank|missing|tbd|"
     r"un(?:available|listed|named|specified))")
-CLOCK = rx(r"\d{1,2}[:.]\d{2}(?:[:.]\d{2})?(?: wi(?:b|ta|t))?")
+CLOCK = rx(r"(?:pukul )?\d{1,2}[:.]\d{2}(?:[:.]\d{2})?(?: wi(?:b|ta|t)| [ap]m)?")
 DATE_HEADING = rx(
     r"\b(?:jatuh tempo|due|lahir|birth|dob|exp(?:ir\w*)?|k[ea]dalu\w*|berlaku|valid|berakhir|tanggal|tgl|"
-    r"dicetak|printed|reprint|cetak ulang|estimat\w+|estimasi|perkiraan|eta|pengiriman|pengantaran|pengambilan|"
-    r"jadwal|schedule\w*|promo|voucher|kupon|diskon|deadline|batas (?:waktu|akhir|p\w+)|garansi|berikutnya)\b|"
-    r"\b(?:date|sampai|hingga|until|sebelum|before|sejak|since|s/d)\W*$|"
-    r"^(?:pesan(?: tanpa nilai)?|catatan|memo|keterangan)\W*$")
+    r"dicetak|print(?:ed| time)|reprint|cetak ulang|estimat\w+|estimasi|perkiraan|eta|pengiriman|pengantaran|pengambilan|"
+    r"pick ?up|deliver by|periode (?:penagihan|tagihan)|billing period|"
+    r"jadwal|schedule\w*|promo(?:si)?|voucher|kupon|diskon|deadline|batas (?:waktu|akhir|p\w+)|garansi|berikutnya)"
+    r"(?:\b|(?=\d{1,2}[:.]\d{2}))|"
+    r"(?:\b(?:date|sampai(?: dengan)?|hingga|until|sebelum|before|sejak|since|s[./]d)|"
+    r"\b(?:cetak|(?:di)?ambil)(?: pada| pukul)?|^(?:print|delivery)(?: at| on)?)"
+    rf"\W*(?:{CLOCK.pattern})?$|^(?:pesan(?: tanpa nilai)?|catatan|memo|keterangan)\W*$")
 REVIEW_DATE = rx(rf"(?<!\d){DATE.pattern}(?!\d)")
 # A plain number, but not the start of a price such as 20.000, 20rb or 20,-
 PLAIN = r"\d{1,15}(?:-\d{1,15}){0,4}(?!\d|[.,]\d|,-| ?(?:rb|ribu|k|jt|juta|rupiah)(?:an)?\b)"
-ADDRESS = rx(r"\W*(?:jl|jln|jalan|alamat)\b")
-ADDRESS_NUMBER = rx(rf"(?<![\d.,-]){PLAIN}")
+ADDRESS = rx(r"(?:jln?\.?|jalan) [a-z]+ \d{1,3}(?: ([a-z]+) \d{5})?")
 HARMLESS_NUMBER = rx(
-    # Phone numbers, tax numbers and other numbers that start with 0
-    r"(?<![\d.,])(?<!\d )(?:\(?(?:\+62|0\d)(?:[ .()-]{0,2}\d){7,11}(?!\d)|628\d{7,11}(?!\d)|0\d+(?!\d|[.,]\d))|"
-    r"\bnpwp\b[ .:]*[\d.-]+|"
+    # Phone and tax numbers
+    r"(?<![\d.,])(?<!\d )(?:(?:\+?62[ (-]{0,2}|0)8[1-9]|\b(?:telp|telepon|phone)[: ]+\(?0[2-79])"
+    r"(?:[ .•()-]{0,2}\d){7,11}?(?!\d)|"
+    r"\bnpwp\b[ .:]*\d{2}\.?\d{3}\.?\d{3}\.?\d-?\d{3}\.?\d{3}\b|"
     # Sizes
     r"(?<![\d.,])(?:[1-9][.,]\d{3}|\d{1,4}) ?(?:ml|l|ltr|liter|cc|mg|gr?|gram|kg|mm|cm|km|m|gb|mb|kwh)\b|"
     # Opening hours
     r"(?<![\d.,])\d{1,2}[.:]\d{2} ?[-–] ?\d{1,2}[.:]\d{2}(?![\d.,])|"
     # Numbers of rooms, tables, queues, receipts and the like
-    rf"(?:#|\b(?:(?:no|nomor)\b[ .:]*(?:[a-z]+\b[ .:]*)?|(?:kamar|room|meja|table|antri?an|antrean|queue|struk|"
-    rf"loket|kasir|lantai|blok|kode pos|terminal|telp|telepon|phone|hp|wa|sejak|since|tahun)\b[ .:]*"
-    rf"(?:(?:id|no)\b[ .:]*)?))#? ?[a-z]?{PLAIN}")
+    rf"^(?:catatan: )?(?:kamar|room|meja|table)\b[ .:#]*[a-z]?(?=\d{{1,3}}\b(?!-)){PLAIN}|"
+    rf"(?:#|\b(?:no|nomor|antri?an|antrean|queue|struk|loket|kasir|lantai|blok|kode pos|terminal id|"
+    rf"sejak|since|tahun)\b[ .:]*)#? ?[a-z]?{PLAIN}")
 REVIEW_MONEY = rx(
     r"(?:rp\.?|idr|rupiah)(?![a-z])|"
     r"(?<!\d)\d{1,3}(?:[.,]\d{3})+(?!\d)|"
@@ -519,7 +522,10 @@ def is_shop_name(name, has_recipient):
 def other_date_heading(kind, value):
     if kind in ("merchant", "recipient", "shop"):
         return False
-    return (kind in ("date_heading", "cashback") or (kind == "discount" and not re.search(r"\d", value))
+    # A lone Promo or Delivery label can be paired with the clock on the next line.
+    if kind in ("discount", "fee"):
+        return parse_amount(value.lstrip("+-− ")) is None and not re.fullmatch(r"\d{1,2}%", value)
+    return (kind in ("date_heading", "cashback") or (kind == "reference" and CLOCK.fullmatch(value))
             or DATE_HEADING.search(value))
 
 
@@ -530,8 +536,7 @@ def remove_date(match):
 
 def review(lines, rows, name, shop_clear, blocked):
     """Keep a field of an unclear receipt only when nothing on the receipt speaks against it."""
-    if name and not (shop_clear and is_shop_name(name, any(kind == "recipient" for kind, _ in rows))):
-        name = None
+    shop = name if name and shop_clear and is_shop_name(name, any(kind == "recipient" for kind, _ in rows)) else None
     day, date_clear = read_date(
         [(kind, value) for kind, value in rows if kind != "unknown" or not CLOCK.fullmatch(value)], other_date_heading)
 
@@ -543,8 +548,13 @@ def review(lines, rows, name, shop_clear, blocked):
             text = HARMLESS_NUMBER.sub(" ", undated)
             if undated != value or DATE_HINT.search(text):
                 day = None
-            if kind == "reference" or ADDRESS.match(text):
-                text = ADDRESS_NUMBER.sub(" ", text)
+            # Only exempt a complete ID or street address, never the rest of a row.
+            if kind == "reference" and re.fullmatch(r"[A-Z]{1,2} \d{1,15}", text):
+                text = ""
+            if address := ADDRESS.fullmatch(text):
+                city = address[1]
+                if not city or not (LABEL.match(city) or city.lower() in ("netto", "dibayarkan", "charge")):
+                    text = ""
             other_money = other_money or REVIEW_MONEY.search(text)
             value = text
         checked.append((kind, value))
@@ -553,10 +563,15 @@ def review(lines, rows, name, shop_clear, blocked):
     # The name of a known shop can hold a status word, like "Kafe Error".
     others = [line for line in lines if not (
         name and line.endswith(name) and classify(line)[1].removeprefix("- ") == name)]
+    # Ignore a single "Merchant: Fail" placeholder, but keep a separate FAIL as payment evidence.
+    if name and not shop:
+        plain = collapse_ocr_spacing(name).strip(" .-()[]")
+        if plain.lower() != "fail" or len(lines) - len(others) != 1:
+            others = lines
     if (blocked or not paid or other_money or has_unpaid_status(others)
             or any(kind in PAYMENTS and BARE_ID.fullmatch(value) for kind, value in rows)):
         amount = None
-    return amount, name, day if date_clear else None
+    return amount, shop, day if date_clear else None
 
 
 def _read_receipt(cleaned: str, for_review: bool) -> Receipt:

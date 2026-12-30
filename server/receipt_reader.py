@@ -426,7 +426,7 @@ def read_payment(rows):
 
 
 def read_receipt(text: str) -> Receipt:
-    cleaned = re.sub(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\ud800-\udfff]", "", text)
+    cleaned = re.sub(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\ud800-\udfff]", " ", text)
     lines = [" ".join(line.split()) for line in cleaned.splitlines() if line.strip()]
     rows = list(pair_columns(lines))
     name, shop_clear = read_shop(rows)

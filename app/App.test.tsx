@@ -8,6 +8,25 @@ jest.mock('expo-secure-store', () => ({
   deleteItemAsync: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock('expo-crypto', () => {
+  const actual =
+    jest.requireActual<typeof import('expo-crypto')>('expo-crypto');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const nodeCrypto = require('crypto') as {
+    readonly createHash: (algorithm: string) => {
+      readonly update: (value: string) => {
+        readonly digest: (encoding: 'hex') => string;
+      };
+    };
+  };
+  return {
+    ...actual,
+    digestStringAsync: jest.fn(async (_algorithm: string, data: string) =>
+      nodeCrypto.createHash('sha256').update(data).digest('hex')
+    ),
+  };
+});
+
 describe('App', () => {
   const originalApiUrl = process.env.EXPO_PUBLIC_API_URL;
 

@@ -4,7 +4,9 @@ import {
   formatRupiah,
   isValidCalendarDate,
   isValidStrictIsoTimestamp,
+  isValidStrictUtcIsoTimestamp,
   parseStrictIsoTimestampMs,
+  shiftCalendarDate,
 } from './date';
 
 describe('date and Rupiah utilities', () => {
@@ -83,6 +85,45 @@ describe('date and Rupiah utilities', () => {
         false
       );
       expect(parseStrictIsoTimestampMs('2027-01-01T00:00:00')).toBeNull();
+    });
+  });
+
+  describe('isValidStrictUtcIsoTimestamp', () => {
+    it('accepts strict ISO-8601 UTC timestamps with Z, +00:00, or -00:00', () => {
+      expect(isValidStrictUtcIsoTimestamp('2026-12-28T06:02:10Z')).toBe(true);
+      expect(
+        isValidStrictUtcIsoTimestamp('2026-12-28T06:02:10.123456Z')
+      ).toBe(true);
+      expect(isValidStrictUtcIsoTimestamp('2026-12-28T06:02:10+00:00')).toBe(
+        true
+      );
+      expect(isValidStrictUtcIsoTimestamp('2026-12-28T06:02:10-00:00')).toBe(
+        true
+      );
+    });
+
+    it('rejects non-UTC offsets, timezone-less timestamps, and invalid calendar dates', () => {
+      expect(isValidStrictUtcIsoTimestamp('2026-12-28T12:14:00+08:00')).toBe(
+        false
+      );
+      expect(isValidStrictUtcIsoTimestamp('2026-12-28T12:14:00+07:00')).toBe(
+        false
+      );
+      expect(isValidStrictUtcIsoTimestamp('2026-12-28T06:02:10-05:00')).toBe(
+        false
+      );
+      expect(isValidStrictUtcIsoTimestamp('2026-12-28T06:02:10')).toBe(false);
+      expect(isValidStrictUtcIsoTimestamp('2026-02-31T06:02:10Z')).toBe(false);
+    });
+  });
+
+  describe('shiftCalendarDate', () => {
+    it('shifts YYYY-MM-DD across month, leap-year, and year boundaries without UTC drift', () => {
+      expect(shiftCalendarDate('2026-12-29', -1)).toBe('2026-12-28');
+      expect(shiftCalendarDate('2026-03-01', -1)).toBe('2026-02-28');
+      expect(shiftCalendarDate('2024-03-01', -1)).toBe('2024-02-29');
+      expect(shiftCalendarDate('2026-01-01', -1)).toBe('2025-12-31');
+      expect(shiftCalendarDate('2026-12-31', 1)).toBe('2027-01-01');
     });
   });
 

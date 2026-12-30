@@ -48,6 +48,7 @@ describe('Warm Ledger design tokens', () => {
 
   it('applies tabular-nums on numeric styles and enforces fontWeight >= 400', () => {
     expect(typography.heroAmount.fontVariant).toEqual(['tabular-nums']);
+    expect(typography.inputAmount.fontVariant).toEqual(['tabular-nums']);
     expect(typography.amountRow.fontVariant).toEqual(['tabular-nums']);
     expect(fontFamily.sans).toBeTruthy();
 
@@ -56,6 +57,7 @@ describe('Warm Ledger design tokens', () => {
     }
 
     expect(elevation.sheet.elevation).toBe(3);
+    expect(elevation.floating.elevation).toBe(3);
     expect(motion.durationFast).toBe(150);
     expect(motion.durationSheet).toBe(220);
   });

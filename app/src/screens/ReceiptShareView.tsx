@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -31,7 +32,10 @@ export interface ReceiptShareViewProps {
   readonly onCancelDuplicate: (flowId: number) => void;
   readonly onRetry: (flowId: number) => void;
   readonly onDismiss: () => void;
-  readonly onManualInputPress?: (reason: ManualFallbackReason) => void;
+  readonly onManualInputPress?: (
+    reason: ManualFallbackReason,
+    message?: string
+  ) => void;
 }
 
 function ActionButton({
@@ -144,6 +148,15 @@ export function ReceiptShareView({
   onManualInputPress,
 }: ReceiptShareViewProps) {
   const buttonsDisabled = isSubmitting || state.status === 'submitting';
+  const handledManualFallbackFlowIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (state.status !== 'manual_fallback') {
+      handledManualFallbackFlowIdRef.current = null;
+    } else if (handledManualFallbackFlowIdRef.current !== state.flowId) {
+      handledManualFallbackFlowIdRef.current = null;
+    }
+  }, [state]);
 
   switch (state.status) {
     case 'reading_ocr':
@@ -275,7 +288,7 @@ export function ReceiptShareView({
       return (
         <View style={styles.sheet} testID="receipt-manual-fallback">
           <View style={styles.bannerInfo}>
-            <Text style={styles.bannerInfoLabel}>Isi manual</Text>
+            <Text style={styles.bannerInfoLabel}>Perlu diisi manual</Text>
             <Text
               style={styles.bannerInfoText}
               testID="manual-fallback-message"
@@ -294,9 +307,15 @@ export function ReceiptShareView({
             {onManualInputPress ? (
               <ActionButton
                 disabled={buttonsDisabled}
-                label="Buka form manual"
+                label="Isi manual"
                 variant="primary"
-                onPress={() => onManualInputPress(state.reason)}
+                onPress={() => {
+                  if (handledManualFallbackFlowIdRef.current === state.flowId) {
+                    return;
+                  }
+                  handledManualFallbackFlowIdRef.current = state.flowId;
+                  onManualInputPress(state.reason, state.message);
+                }}
                 testID="manual-fallback-open-button"
               />
             ) : null}

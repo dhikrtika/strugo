@@ -198,6 +198,7 @@ export async function submitReceiptText({
     try {
       response = await fetchImpl(endpoint, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',

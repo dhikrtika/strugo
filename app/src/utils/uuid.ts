@@ -1,5 +1,7 @@
 import * as ExpoCrypto from 'expo-crypto';
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UUID_V4_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -16,6 +18,10 @@ function bytesToUuidV4(bytes: Uint8Array): string {
     hex.slice(16, 20),
     hex.slice(20, 32),
   ].join('-');
+}
+
+export function isUuid(value: string): boolean {
+  return UUID_PATTERN.test(value);
 }
 
 export function isUuidV4(value: string): boolean {

@@ -2,6 +2,7 @@ import {
   deleteCachedReceiptImage,
   encodeRawLocalPathToFileUri,
   isAppOwnedCacheFileUri,
+  isolateCachedReceiptImage,
   type ReceiptCacheStorage,
 } from './receiptCache';
 
@@ -337,6 +338,55 @@ describe('receiptCache service', () => {
       expect(logSpy).not.toHaveBeenCalled();
       expect(warnSpy).not.toHaveBeenCalled();
       expect(errorSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('isolateCachedReceiptImage', () => {
+    it('moves an app-owned cached image to a unique cache path preserving its extension', async () => {
+      const moveFile = jest.fn();
+      const storage: ReceiptCacheStorage = {
+        getCacheDirectoryUri: () => APP_CACHE_URI,
+        deleteFile: jest.fn(),
+        moveFile,
+      };
+
+      const isolatedUri = await isolateCachedReceiptImage(
+        'file:///data/user/0/com.strugo.app/cache/IMG_001.jpg',
+        'queued-id-1',
+        storage
+      );
+
+      expect(isolatedUri).toBe(
+        'file:///data/user/0/com.strugo.app/cache/strugo-queued-queued-id-1.jpg'
+      );
+      expect(moveFile).toHaveBeenCalledTimes(1);
+      expect(moveFile).toHaveBeenCalledWith(
+        'file:///data/user/0/com.strugo.app/cache/IMG_001.jpg',
+        'file:///data/user/0/com.strugo.app/cache/strugo-queued-queued-id-1.jpg'
+      );
+    });
+
+    it('refuses to move external user files or traversal paths and returns the original URI untouched', async () => {
+      const moveFile = jest.fn();
+      const storage: ReceiptCacheStorage = {
+        getCacheDirectoryUri: () => APP_CACHE_URI,
+        deleteFile: jest.fn(),
+        moveFile,
+      };
+
+      const externalUri =
+        'file:///storage/emulated/0/DCIM/Camera/IMG_001.jpg';
+      await expect(
+        isolateCachedReceiptImage(externalUri, 'queued-id-2', storage)
+      ).resolves.toBe(externalUri);
+
+      const traversalUri =
+        'file:///data/user/0/com.strugo.app/cache/../files/secret.jpg';
+      await expect(
+        isolateCachedReceiptImage(traversalUri, 'queued-id-3', storage)
+      ).resolves.toBe(traversalUri);
+
+      expect(moveFile).not.toHaveBeenCalled();
     });
   });
 });

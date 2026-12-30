@@ -110,11 +110,55 @@ export function isValidStrictIsoTimestamp(value: string): boolean {
   return parseStrictIsoTimestampMs(value) !== null;
 }
 
+/**
+ * Strictly validates an ISO-8601 UTC timestamp requiring a real calendar date,
+ * valid wall-clock time, and an explicit UTC timezone (`Z`, `+00:00`, `-00:00`).
+ */
+export function isValidStrictUtcIsoTimestamp(value: string): boolean {
+  if (parseStrictIsoTimestampMs(value) === null) {
+    return false;
+  }
+
+  const match = STRICT_ISO_TIMESTAMP_PATTERN.exec(value.trim());
+  if (!match) {
+    return false;
+  }
+
+  const timezone = match[8];
+  return timezone === 'Z' || timezone === '+00:00' || timezone === '-00:00';
+}
+
 export function formatLocalDate(date: Date = new Date()): string {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+/**
+ * Shifts a YYYY-MM-DD calendar date by a whole number of days using pure
+ * Gregorian calendar math without local timezone or DST drift.
+ */
+export function shiftCalendarDate(isoDate: string, deltaDays: number): string {
+  const normalizedBase = isValidCalendarDate(isoDate.trim())
+    ? isoDate.trim()
+    : formatLocalDate();
+  const match = ISO_DATE_PATTERN.exec(normalizedBase);
+  if (!match) {
+    return normalizedBase;
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const shifted = new Date(
+    Date.UTC(year, month - 1, day + Math.trunc(deltaDays))
+  );
+
+  const outYear = String(shifted.getUTCFullYear()).padStart(4, '0');
+  const outMonth = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const outDay = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${outYear}-${outMonth}-${outDay}`;
 }
 
 /**

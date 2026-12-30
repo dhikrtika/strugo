@@ -260,3 +260,17 @@ async def edit_expense(
     if not changes:
         return error_response("validation_error")
     return await run_in_threadpool(update_expense, db, expense, changes)
+
+
+@app.delete("/v1/expenses/{id}", status_code=204)
+def delete_expense(
+    id: UUID,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    result = db.execute(
+        delete(Expense).where(Expense.user_id == user.id, Expense.id == id)
+    )
+    if result.rowcount == 0:
+        raise HTTPException(404)
+    db.commit()

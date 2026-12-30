@@ -91,3 +91,11 @@ def test_unexpected_error_does_not_reach_server_logs(monkeypatch, caplog):
     assert "Permintaan gagal diproses." in caplog.text
     for secret in ["fake-google-token", "fake-session-token", "private-body"]:
         assert secret not in response.text + caplog.text
+
+
+def test_unknown_page_message():
+    response = client.get("/missing")
+    assert response.status_code == 404
+    assert response.json() == {"error": {
+        "code": "not_found", "message": "Halaman tidak ditemukan.",
+    }}

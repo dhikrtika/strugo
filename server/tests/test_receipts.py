@@ -434,3 +434,19 @@ def test_controls_splitting_words_require_review(db, headers, prefix):
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "amount_not_found"
     assert db.query(Expense).count() == 0
+
+
+@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
+def test_duplicate_breaks_creation_time_ties_by_id(db, headers, order):
+    created_at = utc_now()
+    user_id = db.scalar(select(User.id))
+    for value in order:
+        db.add(Expense(
+            id=UUID(int=value), user_id=user_id, request_id=uuid4(), source="manual",
+            amount=25000, merchant="WARUNG BU SARI", spent_on=date(2026, 12, 28),
+            created_at=created_at,
+        ))
+    db.commit()
+    response = send(headers)
+    assert response.status_code == 409
+    assert response.json()["expense"]["id"] == str(UUID(int=2))

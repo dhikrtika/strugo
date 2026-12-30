@@ -63,12 +63,16 @@ Month = Annotated[
 ]
 
 
-def error_response(code, *, fields=None, headers=None):
-    status, message = ERRORS[code]
-    error = {"code": code, "message": message}
+def error_response(code, *, fields=None, headers=None, message=None):
+    status, default_message = ERRORS[code]
+    error = {"code": code, "message": message or default_message}
     if fields:
         error["fields"] = fields
     return JSONResponse({"error": error}, status_code=status, headers=headers)
+
+
+def expense_not_found():
+    return error_response("not_found", message="Catatan tidak ditemukan.")
 
 
 @app.exception_handler(RequestValidationError)
@@ -76,7 +80,7 @@ async def validation_error(request: Request, exc: RequestValidationError):
     fields = {}
     for problem in exc.errors():
         if problem["loc"] == ("path", "id"):
-            return error_response("not_found")
+            return expense_not_found()
         if problem["loc"] in (("query", "month"), ("path", "month")):
             fields["month"] = MONTH_ERROR
         if problem["loc"] == ("body", "id_token"):
@@ -86,6 +90,8 @@ async def validation_error(request: Request, exc: RequestValidationError):
 
 @app.exception_handler(HTTPException)
 async def http_error(request: Request, exc: HTTPException):
+    if exc.status_code == 404 and exc.detail == "expense_not_found":
+        return expense_not_found()
     codes = {
         400: "validation_error",
         401: "invalid_session",
@@ -132,7 +138,11 @@ async def health():
     return {"status": "ok"}
 
 
-@app.post("/v1/auth/google")
+async def check_login_json(request: Request):
+    checked_json(await request.body())
+
+
+@app.post("/v1/auth/google", dependencies=[Depends(check_login_json)])
 def login_with_google(
     body: GoogleLoginRequest, response: Response, db: Session = Depends(get_db)
 ):
@@ -254,7 +264,7 @@ def get_expense(
         select(Expense).where(Expense.user_id == user.id, Expense.id == id)
     )
     if expense is None:
-        raise HTTPException(404)
+        raise HTTPException(404, "expense_not_found")
     return expense
 
 
@@ -279,7 +289,7 @@ async def edit_expense(
         return await run_in_threadpool(update_expense, db, expense, changes)
     except (StaleDataError, ObjectDeletedError):
         # DELETE can win before the update or before the post-commit refresh.
-        raise HTTPException(404) from None
+        raise HTTPException(404, "expense_not_found") from None
 
 
 @app.delete("/v1/expenses/{id}", status_code=204)
@@ -293,7 +303,7 @@ def delete_expense(
         delete(Expense).where(Expense.user_id == user.id, Expense.id == id)
     )
     if result.rowcount == 0:
-        raise HTTPException(404)
+        raise HTTPException(404, "expense_not_found")
     db.commit()
 
 

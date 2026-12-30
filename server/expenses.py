@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from models import Expense
+from models import Expense, User
 from receipt_reader import read_receipt
 
 
@@ -74,6 +74,14 @@ def request_id_conflict(error: IntegrityError):
     return str(error.orig) == "UNIQUE constraint failed: expenses.user_id, expenses.request_id"
 
 
+def lock_expenses(db: Session, user_id: int):
+    if db.get_bind().dialect.name == "sqlite":
+        # sqlite3's legacy mode does not start a transaction for the login SELECT.
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    else:
+        db.scalar(select(User.id).where(User.id == user_id).with_for_update())
+
+
 def by_request_id(user_id: int, request_id: UUID):
     return select(Expense).where(
         Expense.user_id == user_id, Expense.request_id == request_id
@@ -81,18 +89,21 @@ def by_request_id(user_id: int, request_id: UUID):
 
 
 def insert_expense(db: Session, expense: Expense, previous):
-    db.add(expense)
     try:
-        db.commit()
+        # Roll back only the insert on a conflict, keeping the lock until we read the winner.
+        with db.begin_nested():
+            db.add(expense)
     except IntegrityError as error:
         if not request_id_conflict(error):
             raise
-        db.rollback()
         expense = db.scalars(previous).one()
-    return expense_data(expense)
+    result = expense_data(expense)
+    db.commit()
+    return result
 
 
 def save_manual(db: Session, user_id: int, body: ExpenseRequest):
+    lock_expenses(db, user_id)
     previous = by_request_id(user_id, body["request_id"])
     saved = db.scalar(previous)
     if saved is not None:
@@ -119,6 +130,7 @@ def update_expense(db: Session, expense: Expense, changes: ExpenseChanges):
 
 
 def save_receipt(db: Session, user_id: int, body: ReceiptRequest):
+    lock_expenses(db, user_id)
     previous = by_request_id(user_id, body.request_id)
     saved = db.scalar(previous)
     if saved is not None:
@@ -148,7 +160,7 @@ def save_receipt(db: Session, user_id: int, body: ReceiptRequest):
             .limit(1)
         )
         if duplicate is not None:
-            # A concurrent retry may have finished while we read the receipt.
+            # A saved request takes precedence over a possible duplicate.
             saved = db.scalar(previous)
             if saved is not None:
                 return expense_data(saved)

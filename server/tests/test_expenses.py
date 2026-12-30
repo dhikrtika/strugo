@@ -1,12 +1,15 @@
 import logging
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
-from threading import Barrier
+from threading import Barrier, Event
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
+from sqlalchemy.orm import Session
 
 from auth import create_session, get_or_create_user
 from database import engine
@@ -153,7 +156,7 @@ def test_simultaneous_saves(db, headers):
     ready = Barrier(2, timeout=5)
 
     def wait_for_both(conn, cursor, statement, parameters, context, executemany):
-        if statement.startswith("INSERT INTO expenses"):
+        if statement == "BEGIN IMMEDIATE":
             ready.wait()
 
     event.listen(engine, "before_cursor_execute", wait_for_both)
@@ -309,13 +312,12 @@ def test_failed_commit_keeps_database_usable(headers, observer, edit, caplog):
     assert listed(headers) == {"expenses": [retry.json()]}
 
 
-def test_other_integrity_error_is_not_a_retry(db, headers):
+def test_other_integrity_error_is_not_a_retry(db, headers, miss_first_lookup):
+    winner = save(headers, amount=1, merchant="Toko")
+    assert winner.status_code == 201
+    miss_first_lookup()
+
     def fail_check(mapper, connection, expense):
-        with engine.begin() as other:
-            other.execute(Expense.__table__.insert().values(
-                user_id=expense.user_id, request_id=expense.request_id, amount=1,
-                merchant="Toko", spent_on=expense.spent_on, source="manual",
-            ))
         expense.amount = 0
 
     event.listen(Expense, "before_insert", fail_check)
@@ -349,3 +351,307 @@ def test_openapi_request_shapes():
         else:
             assert set(fields) == {"amount", "merchant", "spent_on"}
             assert not schema.get("required")
+
+
+@pytest.mark.parametrize("source", ["manual", "receipt"])
+def test_delete_only_selected_expense(db, headers, source):
+    if source == "receipt":
+        original = receipt(headers)
+        twin = client.post("/v1/receipts", headers=headers, json={
+            "request_id": str(uuid4()), "today": EXAMPLE["spent_on"],
+            "text": "Pembayaran QRIS Lunas\nTotal Rp25.000", "allow_duplicate": True,
+        }).json()
+    else:
+        original = save(headers).json()
+        twin = save(headers, request_id=str(uuid4())).json()
+    earlier = save(headers, request_id=str(uuid4()), spent_on="2024-02-29").json()
+    other = login(db, "user-b")
+    theirs = save(other).json()
+    rows = select(Expense.__table__)
+    before = set(db.execute(rows))
+
+    response = client.delete(f"{PATH}/{original['id']}", headers=headers)
+    assert response.status_code == 204
+    assert response.content == b""
+    assert set(db.execute(rows)) == {r for r in before if str(r.id) != original["id"]}
+    assert listed(headers) == {"expenses": [twin]}
+    assert listed(headers, "2024-02") == {"expenses": [earlier]}
+    assert listed(other) == {"expenses": [theirs]}
+
+
+def test_delete_unknown_foreign_and_invalid_ids(db, headers):
+    mine = save(headers).json()
+    other = login(db, "user-b")
+    theirs = receipt(other)
+    for target in (uuid4(), theirs["id"], "invalid"):
+        response = client.delete(f"{PATH}/{target}", headers=headers)
+        assert response.status_code == 404
+        assert response.json() == {"error": {
+            "code": "not_found", "message": "Halaman tidak ditemukan.",
+        }}
+    assert listed(headers) == {"expenses": [mine]}
+    assert listed(other) == {"expenses": [theirs]}
+
+
+def test_delete_authenticates_before_checking_id(db, headers):
+    original = receipt(headers)
+    session = db.scalars(select(LoginSession)).one()
+    session.expires_at = utc_now() - timedelta(seconds=1)
+    db.commit()
+    for auth in ({}, {"Authorization": "Bearer invalid"}, headers):
+        for target in (original["id"], uuid4(), "invalid"):
+            response = client.delete(f"{PATH}/{target}", headers=auth)
+            assert response.status_code == 401
+            assert response.json()["error"]["code"] == "invalid_session"
+    assert listed(login(db, "user-a")) == {"expenses": [original]}
+
+
+def test_delete_twice(headers):
+    path = f"{PATH}/{receipt(headers)['id']}"
+    first = client.delete(path, headers=headers)
+    assert first.status_code == 204
+    retry = client.delete(path, headers=headers)
+    assert retry.status_code == 404
+    assert retry.json()["error"]["code"] == "not_found"
+
+
+def test_simultaneous_deletes(headers):
+    path = f"{PATH}/{receipt(headers)['id']}"
+    ready = Barrier(10, timeout=5)
+
+    def remove(_):
+        ready.wait()
+        return client.delete(path, headers=headers).status_code
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        assert sorted(pool.map(remove, range(10))) == [204] + [404] * 9
+    assert listed(headers) == {"expenses": []}
+
+
+@pytest.mark.parametrize("phase", ["before_commit", "after_commit"])
+def test_delete_during_edit(headers, phase):
+    original = receipt(headers)
+    path = f"{PATH}/{original['id']}"
+    editing, deleted = Event(), Event()
+
+    def pause_edit(session):
+        if not editing.is_set():
+            editing.set()
+            assert deleted.wait(timeout=5)
+
+    event.listen(Session, phase, pause_edit)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            edit = pool.submit(client.patch, path, headers=headers, json={"amount": 1})
+            try:
+                assert editing.wait(timeout=5)
+                response = client.delete(path, headers=headers)
+            finally:
+                deleted.set()
+            result = edit.result()
+    finally:
+        event.remove(Session, phase, pause_edit)
+
+    assert response.status_code == 204
+    assert result.status_code in (200, 404)
+    if result.status_code == 200:
+        assert result.json() == {**original, "amount": 1}
+    else:
+        assert result.json()["error"]["code"] == "not_found"
+    assert listed(headers) == {"expenses": []}
+
+
+def test_failed_delete_commit_keeps_expense_and_allows_retry(headers, observer):
+    original = receipt(headers)
+    path = f"{PATH}/{original['id']}"
+    with observer:
+        observer.execute("BEGIN")
+        observer.execute("SELECT count(*) FROM expenses").fetchone()
+        failed = client.delete(path, headers=headers)
+        assert failed.status_code == 500
+        assert failed.json() == {"error": {
+            "code": "server_error", "message": "Ada masalah di server. Coba lagi nanti.",
+        }}
+    assert listed(headers) == {"expenses": [original]}
+    retry = client.delete(path, headers=headers)
+    assert retry.status_code == 204
+    assert listed(headers) == {"expenses": []}
+
+
+def test_delete_releases_request_id_and_preserves_sessions(db, headers):
+    original = save(headers).json()
+    second = login(db, "user-a")
+    other = login(db, "user-b")
+    sessions = select(LoginSession.__table__)
+    before = set(db.execute(sessions))
+    response = client.delete(f"{PATH}/{original['id']}", headers=headers)
+    assert response.status_code == 204
+    assert set(db.execute(sessions)) == before
+    retry = save(headers)
+    assert retry.status_code == 201
+    assert retry.json()["id"] != original["id"]
+    assert listed(second) == {"expenses": [retry.json()]}
+    assert listed(other) == {"expenses": []}
+
+
+def test_delete_openapi():
+    paths = client.get("/openapi.json").json()["paths"]
+    operation = paths[PATH + "/{id}"]["delete"]
+    param, = operation["parameters"]
+    assert (param["name"], param["in"], param["required"]) == ("id", "path", True)
+    assert param["schema"]["format"] == "uuid"
+    assert operation["security"] == [{"HTTPBearer": []}]
+    assert "requestBody" not in operation
+    assert "content" not in operation["responses"]["204"]
+
+
+@pytest.fixture(params=[PATH, "/v1/receipts"])
+def post(request):
+    def submit(headers, **changes):
+        if request.param == PATH:
+            return save(headers, **changes)
+        return client.post(request.param, headers=headers, json={
+            "request_id": EXAMPLE["request_id"], "today": EXAMPLE["spent_on"],
+            "text": "Pembayaran QRIS Lunas\nTotal Rp25.000", **changes,
+        })
+
+    return submit
+
+
+@pytest.fixture
+def locked_statements():
+    # A separate SQLite writer must be blocked even before the first lookup.
+    observed = []
+
+    def probe(conn, cursor, sql, parameters, context, executemany):
+        if "FROM expenses" not in sql and not sql.startswith("INSERT INTO expenses"):
+            return
+        with closing(sqlite3.connect(engine.url.database, timeout=0)) as writer:
+            try:
+                writer.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as error:
+                assert error.sqlite_errorcode == sqlite3.SQLITE_BUSY
+                observed.append(sql.split()[0])
+            else:
+                observed.append("unlocked")
+
+    event.listen(engine, "before_cursor_execute", probe)
+    try:
+        yield observed
+    finally:
+        event.remove(engine, "before_cursor_execute", probe)
+
+
+def test_save_and_delete_hold_write_lock(headers, post, locked_statements):
+    saved = post(headers)
+    assert saved.status_code == 201
+    deleted = client.delete(f"{PATH}/{saved.json()['id']}", headers=headers)
+    assert deleted.status_code == 204
+    assert locked_statements[0] == "SELECT"
+    assert locked_statements[-2:] == ["INSERT", "DELETE"]
+    assert "unlocked" not in locked_statements
+
+
+def test_unique_conflict_keeps_lock_until_winner_is_read(
+    headers, post, miss_first_lookup, locked_statements,
+):
+    winner = post(headers)
+    assert winner.status_code == 201
+    locked_statements.clear()
+    miss_first_lookup()
+    retry = post(headers, allow_duplicate=True)
+    assert retry.status_code == 201
+    assert retry.json() == winner.json()
+    assert locked_statements == ["INSERT", "SELECT"]
+
+
+def test_receipt_duplicate_stays_locked(headers, locked_statements):
+    original = receipt(headers)
+    locked_statements.clear()
+    duplicate = client.post("/v1/receipts", headers=headers, json={
+        "request_id": str(uuid4()), "today": EXAMPLE["spent_on"],
+        "text": "Pembayaran QRIS Lunas\nTotal Rp25.000",
+    })
+    assert duplicate.status_code == 409
+    assert duplicate.json()["expense"] == original
+    assert locked_statements.count("SELECT") >= 2
+    assert "unlocked" not in locked_statements
+
+
+def test_delete_after_save_commit_before_response(headers, post):
+    saved = []
+
+    def delete_after_commit(session):
+        if session.in_nested_transaction() or saved:
+            return
+        saved.extend(listed(headers)["expenses"])
+        deleted = client.delete(f"{PATH}/{saved[0]['id']}", headers=headers)
+        assert deleted.status_code == 204
+
+    event.listen(Session, "after_commit", delete_after_commit)
+    try:
+        response = post(headers)
+    finally:
+        event.remove(Session, "after_commit", delete_after_commit)
+    assert response.status_code == 201
+    assert saved == [response.json()]
+    assert listed(headers) == {"expenses": []}
+
+
+@pytest.mark.parametrize("mode", ["retry", "distinct", "mixed"])
+def test_twenty_parallel_writes(db, headers, post, mode):
+    other = login(db, "user-b")
+    if mode == "mixed":
+        original = post(headers).json()
+    ready = Barrier(21, timeout=10)
+
+    def submit(index):
+        ready.wait()
+        if index == 20:
+            return post(other)
+        if mode == "mixed" and index % 2:
+            return client.delete(f"{PATH}/{original['id']}", headers=headers)
+        if mode == "distinct":
+            return post(headers, request_id=str(uuid4()), allow_duplicate=True)
+        return post(headers)
+
+    with ThreadPoolExecutor(max_workers=21) as pool:
+        *responses, theirs = pool.map(submit, range(21))
+    assert theirs.status_code == 201
+    assert listed(other) == {"expenses": [theirs.json()]}
+    if mode == "mixed":
+        assert sorted(r.status_code for r in responses[1::2]) == [204] + [404] * 9
+        responses = responses[::2]
+    assert all(r.status_code == 201 for r in responses)
+    ids = {r.json()["id"] for r in responses}
+    assert theirs.json()["id"] not in ids
+    if mode == "mixed":
+        ids.discard(original["id"])
+        assert len(ids) <= 1
+    else:
+        assert len(ids) == (20 if mode == "distinct" else 1)
+    assert {row["id"] for row in listed(headers)["expenses"]} == ids
+
+
+def test_write_transactions_close(headers, observer):
+    def check(response, status):
+        assert response.status_code == status
+        assert engine.pool.checkedout() == 0
+        with observer:
+            observer.execute("BEGIN EXCLUSIVE")
+
+    with observer:
+        observer.execute("BEGIN")
+        observer.execute("SELECT count(*) FROM expenses").fetchone()
+        failed = save(headers)
+    check(failed, 500)
+    saved = save(headers)
+    check(saved, 201)
+    check(save(headers), 201)
+    path = f"{PATH}/{saved.json()['id']}"
+    check(client.delete(path, headers=headers), 204)
+    check(client.delete(path, headers=headers), 404)
+    receipt(headers)
+    body = {"request_id": str(uuid4()), "today": EXAMPLE["spent_on"]}
+    for text, status in [("?", 422), ("Pembayaran QRIS Lunas\nTotal Rp25.000", 409)]:
+        check(client.post("/v1/receipts", headers=headers, json={**body, "text": text}), status)

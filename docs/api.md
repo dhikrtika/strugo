@@ -299,7 +299,9 @@ App membuat `request_id` saat membuat setiap catatan di HP. Setelah login, app m
 
 App menghapus catatan dari HP hanya setelah menerima 201. Jika koneksi putus, app melanjutkan nanti dengan `request_id` yang sama supaya tidak dobel. Keluar dari akun tidak menghapus catatan yang hanya ada di HP.
 
-Untuk tiap bulan yang punya budget di HP, app memeriksa `GET /v1/summary?month=YYYY-MM` (200). Jika `budget` sudah terisi, app memakai budget akun tanpa menimpanya, termasuk yang terbawa dari bulan sebelumnya. Jika `budget` bernilai `null`, app mengirim budget HP lewat `PUT /v1/budgets/{month}` (200).
+App memindahkan budget HP satu bulan demi satu bulan, dari yang terbaru ke yang terlama. Dengan begitu, budget bulan lama tidak terbawa ke bulan baru yang belum diperiksa.
+
+Untuk tiap bulan, app memeriksa `GET /v1/summary?month=YYYY-MM` (200). Jika `budget` sudah terisi, app memakai budget akun tanpa menimpanya, termasuk yang terbawa dari bulan sebelumnya. Jika `budget` bernilai `null`, app mengirim budget HP lewat `PUT /v1/budgets/{month}` dan menunggu balasan 200 sebelum lanjut ke bulan berikutnya.
 
 ## Error
 

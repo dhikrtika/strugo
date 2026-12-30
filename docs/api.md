@@ -16,9 +16,10 @@ Status: disepakati berdua pada 28 Desember 2026 ([issue #1](https://github.com/d
 |---|---|
 | `POST /v1/auth/google` | Login |
 | `DELETE /v1/auth/session` | Keluar |
-| `POST /v1/receipts` | Kirim teks struk |
+| `POST /v1/receipts/read` | Baca struk tanpa login |
+| `POST /v1/receipts` | Baca struk dan simpan pengeluaran |
 | `GET /v1/expenses?month=YYYY-MM` | Daftar pengeluaran |
-| `POST /v1/expenses` | Tambah manual |
+| `POST /v1/expenses` | Tambah manual atau pindahkan dari HP |
 | `PATCH /v1/expenses/{id}` | Edit |
 | `DELETE /v1/expenses/{id}` | Hapus |
 | `PUT /v1/budgets/{month}` | Isi atau ubah budget |
@@ -29,7 +30,7 @@ Status: disepakati berdua pada 28 Desember 2026 ([issue #1](https://github.com/d
 | Kolom | Aturan |
 |---|---|
 | `amount` | Rupiah bulat, angka JSON dari 1 sampai 1000000000. Tulis `25000`, bukan `"25.000"`, `"25000"`, atau `25000.5`. |
-| `merchant` | Nama toko, 1 sampai 100 karakter setelah spasi di awal dan akhir dibuang. `null` jika tidak terbaca dari struk. |
+| `merchant` | Nama toko, 1 sampai 100 karakter setelah spasi di awal dan akhir dibuang. Tidak boleh mengandung karakter NUL. Boleh `null` jika nama toko tidak terbaca dari struk, termasuk saat memindahkan catatan dari HP. Saat edit, `null` ditolak. |
 | `spent_on` | Tanggal transaksi di tempat pengguna, `YYYY-MM-DD`. Tanpa jam dan zona waktu, karena Indonesia punya tiga zona waktu. |
 | `month` | `YYYY-MM`. Bulan sebuah pengeluaran diambil dari `spent_on`, bukan dari `created_at`. |
 | `today` | Tanggal hari ini menurut HP, `YYYY-MM-DD`. Server tidak menebak tanggal pengguna. |
@@ -38,6 +39,8 @@ Status: disepakati berdua pada 28 Desember 2026 ([issue #1](https://github.com/d
 | `created_at` | Waktu data disimpan, dalam UTC. Contoh: `2026-12-28T05:15:30Z`. |
 | `request_id` | UUID yang dibuat app, satu untuk setiap penyimpanan. |
 
+Dalam balasan `POST /v1/receipts/read` saja, `amount` dan `spent_on` juga bisa bernilai `null` jika struk tidak jelas.
+
 Server perlu memakai mode ketat (strict) untuk `amount`. Tanpa itu, Pydantic mengubah teks `"25000"` menjadi angka.
 
 ### Tombol ditekan dua kali atau koneksi putus
@@ -45,7 +48,7 @@ Server perlu memakai mode ketat (strict) untuk `amount`. Tanpa itu, Pydantic men
 `POST /v1/receipts` dan `POST /v1/expenses` memakai `request_id`.
 
 - App membuat UUID baru saat mulai menyimpan, lalu memakai UUID yang sama setiap kali mencoba lagi.
-- Jika `request_id` sudah pernah berhasil untuk pengguna itu, server membalas 201 dengan pengeluaran yang dulu disimpan. Tidak ada data baru, walau isi kirimannya berbeda.
+- Jika `request_id` sudah pernah berhasil untuk pengguna itu, server membalas 201 dengan data pengeluaran yang tersimpan saat ini, termasuk perubahan lewat `PATCH`. Tidak ada data baru, walau isi kirimannya berbeda.
 - Kiriman yang gagal (misalnya 409 atau 422) tidak menyimpan apa pun, jadi UUID-nya boleh dipakai lagi.
 - Pasangan pengguna dan `request_id` harus unik di database, supaya dua kiriman bersamaan tetap aman. Jika kiriman kedua ditolak database karena aturan unik ini, server membalas 201 dengan pengeluaran yang sudah tersimpan, bukan 500.
 - App menampilkan data dari balasan, bukan dari form.
@@ -72,19 +75,72 @@ Balasan 200:
 
 `token` adalah token acak buatan server, bukan token Google. Masa berlakunya 30 hari sejak login dan tidak diperpanjang otomatis. App menyimpannya di penyimpanan aman HP.
 
-Semua alamat lain butuh header ini:
+Semua alamat selain `POST /v1/auth/google` dan `POST /v1/receipts/read` butuh header ini:
 
 ```http
 Authorization: Bearer contoh-token-sesi-acak
 ```
 
-Jika header tidak ada, atau token salah atau kedaluwarsa, balasannya 401 dan app kembali ke layar login.
+Untuk alamat yang butuh login, jika header tidak ada atau token salah atau kedaluwarsa, balasannya 401 dan app kembali ke layar login.
 
 ### `DELETE /v1/auth/session`
 
 Kiriman tanpa isi, hanya alamat di atas dan header `Authorization`. Balasan 204, tanpa isi. Hanya sesi di HP ini yang berakhir. App selalu menghapus token dari HP, juga saat balasannya 401 atau tidak ada internet.
 
 ## Kirim teks struk
+
+### `POST /v1/receipts/read`
+
+Untuk membaca struk tanpa login. Server mengabaikan header `Authorization` jika dikirim, jadi sesi yang kedaluwarsa tidak menghalangi pembacaan. Server tidak menyimpan apa pun dan tidak mencatat teks struk di log.
+
+Kirim hanya `text` dan `today`, tanpa `request_id`. Aturannya sama dengan `POST /v1/receipts`. Panjang `text` 1 sampai 10000 karakter dan tidak boleh hanya berisi spasi. Format `today` adalah `YYYY-MM-DD`.
+
+Contoh struk yang jelas:
+
+```json
+{"text": "PEMBAYARAN QRIS BERHASIL\nWARUNG BU SARI\n28 Des 2026 12:14 WIB\nTotal Rp25.000", "today": "2026-12-28"}
+```
+
+Balasan 200:
+
+```json
+{"is_clear": true, "amount": 25000, "merchant": "WARUNG BU SARI", "spent_on": "2026-12-28"}
+```
+
+`is_clear` bernilai `true` jika dan hanya jika `POST /v1/receipts` akan menerima struk baru itu (201) saat pemeriksaan dobel dilewati. Nominal selalu terisi. Jika nama toko tidak terbaca, `merchant` bernilai `null`. Jika tanggal tidak terbaca, `spent_on` memakai `today`.
+
+Server belum menyimpan apa pun. Tanpa login, jika `is_clear` bernilai `true`, app langsung menyimpan catatan di HP.
+
+Setelah login, app tetap menyimpan pengeluaran dari struk lewat `POST /v1/receipts`. Jika struk tidak jelas, app boleh memakai `POST /v1/receipts/read` untuk mengisi form.
+
+Contoh struk dengan dua nominal berbeda:
+
+```json
+{"text": "PEMBAYARAN QRIS BERHASIL\nWARUNG BU SARI\n28 Des 2026 12:14 WIB\nTotal Rp25.000\nTotal Rp30.000", "today": "2026-12-28"}
+```
+
+Balasan tetap 200:
+
+```json
+{"is_clear": false, "amount": null, "merchant": "WARUNG BU SARI", "spent_on": "2026-12-28"}
+```
+
+Jika `is_clear` bernilai `false`, app membuka form dan mengisi bagian yang terbaca. Bagian yang tidak terbaca atau diragukan bernilai `null`.
+
+- Server tidak pernah menebak nominal. Jika nominal di luar rentang 1 sampai 1000000000, `amount` bernilai `null`.
+- Jika tanggal diragukan, tidak terbaca, atau dua hari atau lebih setelah `today`, `spent_on` bernilai `null`.
+
+Alamat ini tidak mengembalikan 422 `amount_not_found`. Jika isi kiriman salah, balasannya 422 `validation_error`.
+
+Batasnya 60 permintaan per menit per alamat IP. Angka ini bisa berubah. Beberapa HP di satu jaringan Wi-Fi bisa memakai alamat IP yang sama.
+
+Jika melewati batas, balasannya 429. Header `Retry-After` berisi waktu tunggu dalam detik.
+
+```json
+{"error": {"code": "too_many_requests", "message": "Terlalu banyak permintaan. Coba lagi sebentar lagi, ya."}}
+```
+
+App menampilkan pesan dan tidak membuang struk. Pengguna bisa mencoba lagi atau mengisi form sendiri.
 
 ### `POST /v1/receipts`
 
@@ -109,7 +165,7 @@ Balasan 201, pengeluaran sudah tersimpan:
 
 Urutan kerja server setelah login dan isian diperiksa:
 
-1. Jika `request_id` sudah pernah berhasil, balas dengan pengeluaran yang dulu.
+1. Jika `request_id` sudah pernah berhasil, balas dengan data pengeluaran yang tersimpan saat ini.
 2. Ambil nominal, merchant, dan tanggal, lalu buang teksnya. Biaya admin dan nomor referensi bukan nominal.
 3. Jika struk tidak jelas atau tanggalnya dua hari atau lebih setelah `today`, server membalas 422 `amount_not_found` tanpa menyimpan apa pun. Hal yang sama berlaku jika nominal tidak terbaca atau di luar rentang 1 sampai 1000000000.
 4. Jika merchant tidak terbaca, isi `null`. Jika lebih dari 100 karakter, potong. Jika tanggal tidak terbaca, pakai `today`.
@@ -163,7 +219,7 @@ Jika belum ada data, balasannya tetap 200 dengan `{"expenses": []}`.
 
 ### `POST /v1/expenses`
 
-Untuk bayar tunai atau struk yang tidak terbaca. `merchant` wajib dan tidak boleh `null`.
+Untuk bayar tunai, struk yang tidak terbaca, atau memindahkan catatan dari HP. Kolom `merchant` wajib dikirim. Nilainya boleh `null` saat memindahkan catatan dari HP jika nama toko tidak terbaca. Jika kolomnya tidak dikirim atau isinya teks kosong setelah spasi dibuang, balasannya 422 `validation_error`. Di form manual, app tetap mewajibkan nama toko.
 
 ```json
 {"request_id": "c48e2a19-73d6-4b05-9f8c-1e6a0d5b3f72",
@@ -241,6 +297,24 @@ Balasan 200:
 {"month": "2026-11", "budget": null, "total": 75000, "remaining": null}
 ```
 
+## Memindahkan catatan dari HP ke akun
+
+App membuat `request_id` saat membuat setiap catatan di HP. Catatan yang belum pernah dikirim masih bisa diedit atau dihapus dan boleh dipindahkan ke akun yang sedang login.
+
+Setelah login berhasil, app mengenali akun dari `sub` di token ID Google yang dipakai saat login itu. App menyimpan `sub` hanya di HP. Sebelum mengirim, app mencatat akun tujuan di HP untuk tiap catatan. App mengirim catatan lewat `POST /v1/expenses` dengan `request_id` semula. Di akun, `source` menjadi `"manual"`.
+
+Saat mengirim, app mengunci catatan di HP agar tidak bisa diedit atau dihapus. Jika catatan sudah tersimpan, server membalas kiriman ulang dengan data yang tersimpan saat ini, termasuk perubahan lewat `PATCH`. Jadi, perubahan di HP bisa hilang.
+
+- Setelah menerima 201, app menghapus catatan dari HP. Pengguna lalu bisa mengedit atau menghapusnya lewat akun.
+- Jika balasannya 422, server tidak menyimpan apa pun dari kiriman itu. App membuka kunci catatan dan tetap menyimpannya di HP. Pengguna bisa memperbaikinya sebelum app mengirim ulang dengan `request_id` yang sama.
+- Jika tidak ada balasan atau balasannya 401, 429, atau 500, catatan tetap terkunci di HP. App mencoba lagi hanya untuk akun tujuan dengan `request_id` yang sama.
+
+Jika akun lain login, catatan yang menunggu pengiriman ulang tetap di HP. Keluar dari akun tidak menghapus catatan yang hanya ada di HP.
+
+App memindahkan budget HP satu bulan demi satu bulan, dari yang terbaru ke yang terlama. Dengan begitu, budget bulan lama tidak terbawa ke bulan baru yang belum diperiksa.
+
+Untuk tiap bulan, app memeriksa `GET /v1/summary?month=YYYY-MM` (200). Jika `budget` sudah terisi, app memakai budget akun tanpa menimpanya, termasuk yang terbawa dari bulan sebelumnya. Jika `budget` bernilai `null`, app mengirim budget HP lewat `PUT /v1/budgets/{month}` dan menunggu balasan 200 sebelum lanjut ke bulan berikutnya.
+
 ## Error
 
 Bentuk `error` selalu sama. `message` boleh langsung ditampilkan app. `fields` hanya ada jika kesalahannya pada kolom tertentu.
@@ -255,12 +329,13 @@ Bentuk `error` selalu sama. `message` boleh langsung ditampilkan app. `fields` h
 | HTTP | `code` | Kapan | Yang dilakukan app |
 |---|---|---|---|
 | 401 | `google_login_failed` | Token Google palsu atau kedaluwarsa | Tetap di layar login, tampilkan `message` |
-| 401 | `invalid_session` | Token sesi tidak ada, salah, atau kedaluwarsa | Hapus token, buka layar login |
+| 401 | `invalid_session` | Token sesi tidak ada, salah, atau kedaluwarsa di alamat yang butuh login | Hapus token, buka layar login |
 | 404 | `not_found` | Data atau alamat tidak ada, data milik orang lain, atau `id` bukan UUID yang benar | Tampilkan `message`, muat ulang daftar. Khusus kirim ulang hapus, anggap sudah terhapus |
 | 405 | `method_not_allowed` | Metode HTTP salah | Tampilkan `message`, perbaiki kode app |
 | 409 | `possible_duplicate` | Struk mirip data yang sudah ada | Tanya pengguna |
-| 422 | `amount_not_found` | Struk tidak jelas, tanggalnya dua hari atau lebih setelah `today`, atau nominal tidak terbaca atau di luar rentang 1 sampai 1000000000 | Buka form isian |
+| 422 | `amount_not_found` | Khusus `POST /v1/receipts`, struk tidak jelas, tanggalnya dua hari atau lebih setelah `today`, atau nominal tidak terbaca atau di luar rentang 1 sampai 1000000000 | Buka form isian |
 | 422 | `validation_error` | Isian salah atau JSON rusak | Tampilkan pesan di kolomnya. Jika `text` yang salah, buka form isian |
+| 429 | `too_many_requests` | Batas permintaan `POST /v1/receipts/read` terlewati | Tampilkan pesan, jangan buang struk, beri pilihan coba lagi atau isi form |
 | 500 | `server_error` | Server bermasalah, termasuk saat Google tidak bisa dihubungi | Tampilkan `message` dan tombol coba lagi |
 
 - Khusus `possible_duplicate`, ada kolom tambahan `expense` di luar `error`. Contohnya ada di bagian struk yang sama.

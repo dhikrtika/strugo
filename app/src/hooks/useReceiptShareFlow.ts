@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   extractTextFromImage,
+  isReceiptTextTooLong,
   normalizeReceiptText,
   OcrError,
   type ImageTextExtractor,
@@ -21,6 +22,7 @@ import { createRequestId as defaultCreateRequestId } from '../utils/uuid';
 
 export type ManualFallbackReason =
   | 'ocr_empty'
+  | 'ocr_too_long'
   | 'ocr_failed'
   | 'amount_not_found'
   | 'validation_error';
@@ -103,6 +105,8 @@ const DEFAULT_CONFIG_ERROR_MESSAGE =
   'Alamat server belum diatur. Lengkapi EXPO_PUBLIC_API_URL terlebih dahulu.';
 const DEFAULT_OCR_EMPTY_MESSAGE =
   'Teks pada gambar struk tidak terbaca. Isi pengeluaran secara manual, ya.';
+const DEFAULT_OCR_TOO_LONG_MESSAGE =
+  'Teks pada gambar struk terlalu panjang untuk dibaca otomatis. Isi pengeluaran secara manual, ya.';
 const DEFAULT_OCR_FAILED_MESSAGE =
   'Gagal membaca teks dari gambar struk di HP. Isi pengeluaran secara manual, ya.';
 const DEFAULT_UNSUPPORTED_SHARE_MESSAGE =
@@ -488,6 +492,19 @@ export function useReceiptShareFlow({
           message: DEFAULT_OCR_EMPTY_MESSAGE,
         });
         onOpenManualInput?.('ocr_empty');
+        return;
+      }
+
+      if (isReceiptTextTooLong(extractedText)) {
+        inFlightImageUriRef.current = null;
+        discardPendingSubmission();
+        commitState({
+          status: 'manual_fallback',
+          flowId,
+          reason: 'ocr_too_long',
+          message: DEFAULT_OCR_TOO_LONG_MESSAGE,
+        });
+        onOpenManualInput?.('ocr_too_long');
         return;
       }
 

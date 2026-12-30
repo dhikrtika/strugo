@@ -7,6 +7,13 @@ export interface ReceiptCacheStorage {
     sourceUri: string,
     destinationUri: string
   ) => Promise<void> | void;
+  readonly listCacheFileUris?: () =>
+    | Promise<readonly string[]>
+    | readonly string[];
+}
+
+export interface OrphanedQueuedReceiptCleanupOptions {
+  readonly shouldSkipUri?: (fileUri: string) => Promise<boolean> | boolean;
 }
 
 export type CachedReceiptCleanup = (imageUri: string) => Promise<boolean>;
@@ -14,8 +21,11 @@ export type CachedReceiptIsolator = (
   imageUri: string,
   uniqueId?: string
 ) => Promise<string>;
+export type OrphanedQueuedReceiptCleanup = () => Promise<number>;
 
 const ENCODED_TRAVERSAL_PATTERN = /%(?:00|2e|2f|5c)/i;
+const PERCENT_ENCODED_RUN_PATTERN = /(?:%[0-9a-fA-F]{2})+/g;
+const QUEUED_RECEIPT_FILE_PREFIX = 'strugo-queued-';
 const SAFE_EXTENSION_PATTERN = /(\.[a-z0-9]{1,8})$/i;
 const FORBIDDEN_EXTERNAL_PATH_PATTERNS = [
   /^\/storage\/emulated\//i,
@@ -97,11 +107,35 @@ function normalizeLocalFileUriPath(rawUri: string): string | null {
   return `/${normalizedSegments.join('/')}`;
 }
 
-/**
- * Converts a raw local path or unencoded file:// URI into a percent-encoded file:// URI
- * so expo-file-system does not treat literal #, ?, or % filename characters as URL syntax.
- */
-export function encodeRawLocalPathToFileUri(rawPathOrUri: string): string {
+function encodeFileUriSegment(segment: string): string {
+  let result = '';
+  let lastIndex = 0;
+
+  for (const match of segment.matchAll(PERCENT_ENCODED_RUN_PATTERN)) {
+    const matchIndex = match.index ?? 0;
+    if (matchIndex > lastIndex) {
+      result += encodeURIComponent(segment.slice(lastIndex, matchIndex));
+    }
+
+    const token = match[0];
+    try {
+      decodeURIComponent(token);
+      result += token;
+    } catch {
+      result += encodeURIComponent(token);
+    }
+
+    lastIndex = matchIndex + token.length;
+  }
+
+  if (lastIndex < segment.length) {
+    result += encodeURIComponent(segment.slice(lastIndex));
+  }
+
+  return result;
+}
+
+function encodeRawPathStrictlyToFileUri(rawPathOrUri: string): string {
   const trimmed = rawPathOrUri.trim();
   const rawPath = trimmed.startsWith('file://')
     ? trimmed.slice('file://'.length)
@@ -111,6 +145,36 @@ export function encodeRawLocalPathToFileUri(rawPathOrUri: string): string {
     .map((segment) => encodeURIComponent(segment))
     .join('/');
   return `file://${encodedPath}`;
+}
+
+/**
+ * Converts a raw local path or file:// URI into a percent-encoded file:// URI
+ * so expo-file-system does not treat literal #, ?, or % filename characters as URL syntax,
+ * while preserving already-encoded valid %XX sequences (such as %20) inside file:// URIs.
+ */
+export function encodeRawLocalPathToFileUri(rawPathOrUri: string): string {
+  const trimmed = rawPathOrUri.trim();
+  const isFileUri = trimmed.startsWith('file://');
+  const rawPath = isFileUri ? trimmed.slice('file://'.length) : trimmed;
+  const encodedPath = rawPath
+    .split('/')
+    .map((segment) =>
+      isFileUri ? encodeFileUriSegment(segment) : encodeURIComponent(segment)
+    )
+    .join('/');
+  return `file://${encodedPath}`;
+}
+
+/**
+ * Returns true when two local file URIs or raw paths resolve to the same normalized path.
+ */
+export function areSameLocalFileUri(firstUri: string, secondUri: string): boolean {
+  const firstNormalized = normalizeLocalFileUriPath(firstUri);
+  const secondNormalized = normalizeLocalFileUriPath(secondUri);
+  if (!firstNormalized || !secondNormalized) {
+    return false;
+  }
+  return firstNormalized === secondNormalized;
 }
 
 /**
@@ -146,9 +210,39 @@ export function isAppOwnedCacheFileUri(
 
 interface ExpoFileInstance {
   readonly exists: boolean;
-  readonly delete: () => void;
+  readonly delete: () => Promise<void> | void;
   readonly move?: (destination: ExpoFileInstance) => Promise<void> | void;
   readonly copy?: (destination: ExpoFileInstance) => Promise<void> | void;
+}
+
+interface ExpoDirectoryEntry {
+  readonly uri?: string;
+  readonly list?: () => readonly unknown[];
+}
+
+interface ExpoDirectoryInstance {
+  readonly exists?: boolean;
+  readonly list?: () => readonly ExpoDirectoryEntry[];
+}
+
+function resolveExistingExpoFile(
+  FileCtor: new (uri: string) => ExpoFileInstance,
+  fileUri: string
+): ExpoFileInstance | null {
+  const candidateUris = new Set<string>([encodeRawLocalPathToFileUri(fileUri)]);
+  if (fileUri.startsWith('file://')) {
+    candidateUris.add(fileUri);
+    candidateUris.add(encodeRawPathStrictlyToFileUri(fileUri));
+  }
+
+  for (const candidateUri of candidateUris) {
+    const candidateFile = new FileCtor(candidateUri);
+    if (candidateFile.exists) {
+      return candidateFile;
+    }
+  }
+
+  return null;
 }
 
 function createExpoFileSystemStorage(): ReceiptCacheStorage {
@@ -168,6 +262,9 @@ function createExpoFileSystemStorage(): ReceiptCacheStorage {
     },
     deleteFile: (fileUri: string) => {
       try {
+        if (!normalizeLocalFileUriPath(fileUri)) {
+          return;
+        }
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const fsModule = require('expo-file-system') as {
           File?: new (uri: string) => ExpoFileInstance;
@@ -175,23 +272,21 @@ function createExpoFileSystemStorage(): ReceiptCacheStorage {
         if (!fsModule.File) {
           return;
         }
-        const encodedUri = encodeRawLocalPathToFileUri(fileUri);
-        const file = new fsModule.File(encodedUri);
-        if (file.exists) {
-          file.delete();
-          return;
-        }
-        if (fileUri.startsWith('file://') && fileUri !== encodedUri) {
-          const fallbackFile = new fsModule.File(fileUri);
-          if (fallbackFile.exists) {
-            fallbackFile.delete();
-          }
+        const existingFile = resolveExistingExpoFile(fsModule.File, fileUri);
+        if (existingFile) {
+          void existingFile.delete();
         }
       } catch {
         // Silently ignore filesystem errors and never log receipt file paths.
       }
     },
     moveFile: async (sourceUri: string, destinationUri: string) => {
+      if (
+        !normalizeLocalFileUriPath(sourceUri) ||
+        !normalizeLocalFileUriPath(destinationUri)
+      ) {
+        throw new Error('Invalid cached receipt file URI.');
+      }
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const fsModule = require('expo-file-system') as {
         File?: new (uri: string) => ExpoFileInstance;
@@ -200,17 +295,8 @@ function createExpoFileSystemStorage(): ReceiptCacheStorage {
         throw new Error('File system module is unavailable.');
       }
 
-      const encodedSource = encodeRawLocalPathToFileUri(sourceUri);
-      let sourceFile = new fsModule.File(encodedSource);
-      if (
-        !sourceFile.exists &&
-        sourceUri.startsWith('file://') &&
-        sourceUri !== encodedSource
-      ) {
-        sourceFile = new fsModule.File(sourceUri);
-      }
-
-      if (!sourceFile.exists) {
+      const sourceFile = resolveExistingExpoFile(fsModule.File, sourceUri);
+      if (!sourceFile) {
         throw new Error('Source cached receipt image does not exist.');
       }
 
@@ -225,11 +311,63 @@ function createExpoFileSystemStorage(): ReceiptCacheStorage {
 
       if (typeof sourceFile.copy === 'function') {
         await sourceFile.copy(destinationFile);
-        sourceFile.delete();
+        try {
+          await sourceFile.delete();
+        } catch (deleteError) {
+          try {
+            await destinationFile.delete();
+          } catch {
+            // Best-effort rollback only; never log receipt file paths.
+          }
+          throw deleteError;
+        }
         return;
       }
 
       throw new Error('File move/copy is unavailable.');
+    },
+    listCacheFileUris: () => {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const fsModule = require('expo-file-system') as {
+          Paths?: { cache?: { uri?: string } };
+          Directory?: new (uri: string) => ExpoDirectoryInstance;
+        };
+        const cacheUri = fsModule.Paths?.cache?.uri;
+        if (
+          typeof cacheUri !== 'string' ||
+          cacheUri.trim().length === 0 ||
+          !fsModule.Directory
+        ) {
+          return [];
+        }
+
+        const directory = new fsModule.Directory(
+          encodeRawLocalPathToFileUri(cacheUri)
+        );
+        if (
+          directory.exists === false ||
+          typeof directory.list !== 'function'
+        ) {
+          return [];
+        }
+
+        const entries = directory.list();
+        const fileUris: string[] = [];
+        for (const entry of entries) {
+          if (!entry || typeof entry.uri !== 'string') {
+            continue;
+          }
+          if (typeof entry.list === 'function') {
+            continue;
+          }
+          fileUris.push(entry.uri);
+        }
+        return fileUris;
+      } catch {
+        // Silently ignore filesystem errors and never log receipt file paths.
+        return [];
+      }
     },
   };
 }
@@ -271,7 +409,7 @@ export async function isolateCachedReceiptImage(
   const normalizedCacheDir = cacheDirectoryUri.trim().replace(/\/+$/, '');
   const safeId = sanitizeUniqueId(uniqueId);
   const safeExtension = extractSafeExtension(trimmedUri);
-  const destinationUri = `${normalizedCacheDir}/strugo-queued-${safeId}${safeExtension}`;
+  const destinationUri = `${normalizedCacheDir}/${QUEUED_RECEIPT_FILE_PREFIX}${safeId}${safeExtension}`;
 
   if (!isAppOwnedCacheFileUri(destinationUri, cacheDirectoryUri)) {
     return trimmedUri;
@@ -316,4 +454,75 @@ export async function deleteCachedReceiptImages(
   for (const uri of uniqueUris) {
     await deleteCachedReceiptImage(uri, storage);
   }
+}
+
+function extractNormalizedBasename(normalizedPath: string): string {
+  const lastSlashIndex = normalizedPath.lastIndexOf('/');
+  return lastSlashIndex >= 0
+    ? normalizedPath.slice(lastSlashIndex + 1)
+    : normalizedPath;
+}
+
+/**
+ * Sweeps orphaned app-owned cache files created for deferred receipt isolation
+ * (whose basename starts with `strugo-queued-`) left behind after prior crashes.
+ * Strictly ignores non-matching files and paths outside the app cache directory.
+ */
+export async function cleanupOrphanedQueuedReceiptImages(
+  storage: ReceiptCacheStorage = defaultReceiptCacheStorage,
+  options?: OrphanedQueuedReceiptCleanupOptions
+): Promise<number> {
+  const cacheDirectoryUri = storage.getCacheDirectoryUri();
+  if (!cacheDirectoryUri || !storage.listCacheFileUris) {
+    return 0;
+  }
+
+  let candidateUris: readonly string[];
+  try {
+    candidateUris = await storage.listCacheFileUris();
+  } catch {
+    return 0;
+  }
+
+  let deletedCount = 0;
+  const seenUris = new Set<string>();
+  for (const rawUri of candidateUris) {
+    const trimmedUri = rawUri.trim();
+    if (trimmedUri.length === 0 || seenUris.has(trimmedUri)) {
+      continue;
+    }
+    seenUris.add(trimmedUri);
+
+    if (!isAppOwnedCacheFileUri(trimmedUri, cacheDirectoryUri)) {
+      continue;
+    }
+
+    const normalizedPath = normalizeLocalFileUriPath(trimmedUri);
+    if (!normalizedPath) {
+      continue;
+    }
+
+    const basename = extractNormalizedBasename(normalizedPath);
+    if (!basename.startsWith(QUEUED_RECEIPT_FILE_PREFIX)) {
+      continue;
+    }
+
+    if (options?.shouldSkipUri) {
+      try {
+        const shouldSkip = await options.shouldSkipUri(trimmedUri);
+        if (shouldSkip) {
+          continue;
+        }
+      } catch {
+        continue;
+      }
+    }
+
+    const deleted = await deleteCachedReceiptImage(trimmedUri, storage);
+    if (deleted) {
+      deletedCount += 1;
+    }
+  }
+
+  return deletedCount;
 }

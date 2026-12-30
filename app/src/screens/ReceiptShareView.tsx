@@ -28,6 +28,7 @@ type ActiveReceiptFlowState = Exclude<ReceiptFlowState, { status: 'idle' }>;
 export interface ReceiptShareViewProps {
   readonly state: ActiveReceiptFlowState;
   readonly isSubmitting?: boolean;
+  readonly manualInputDisabled?: boolean;
   readonly onConfirmDuplicate: (flowId: number) => void;
   readonly onCancelDuplicate: (flowId: number) => void;
   readonly onRetry: (flowId: number) => void;
@@ -35,7 +36,7 @@ export interface ReceiptShareViewProps {
   readonly onManualInputPress?: (
     reason: ManualFallbackReason,
     message?: string
-  ) => void;
+  ) => boolean;
 }
 
 function ActionButton({
@@ -79,7 +80,9 @@ function ActionButton({
       <Text
         style={
           variant === 'primary'
-            ? styles.primaryButtonText
+            ? disabled
+              ? styles.primaryButtonTextDisabled
+              : styles.primaryButtonText
             : disabled
               ? styles.secondaryButtonTextDisabled
               : styles.secondaryButtonText
@@ -141,6 +144,7 @@ function ExpensePreviewBlock({
 export function ReceiptShareView({
   state,
   isSubmitting = false,
+  manualInputDisabled = false,
   onConfirmDuplicate,
   onCancelDuplicate,
   onRetry,
@@ -148,6 +152,7 @@ export function ReceiptShareView({
   onManualInputPress,
 }: ReceiptShareViewProps) {
   const buttonsDisabled = isSubmitting || state.status === 'submitting';
+  const primaryActionVariant = manualInputDisabled ? 'secondary' : 'primary';
   const handledManualFallbackFlowIdRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -235,7 +240,7 @@ export function ReceiptShareView({
           <ActionButton
             disabled={buttonsDisabled}
             label="Selesai"
-            variant="primary"
+            variant={primaryActionVariant}
             onPress={onDismiss}
             testID="receipt-done-button"
           />
@@ -276,7 +281,7 @@ export function ReceiptShareView({
               disabled={buttonsDisabled}
               flex
               label="Tetap simpan"
-              variant="primary"
+              variant={primaryActionVariant}
               onPress={() => onConfirmDuplicate(state.flowId)}
               testID="duplicate-confirm-button"
             />
@@ -306,15 +311,23 @@ export function ReceiptShareView({
           <View style={styles.buttonStack}>
             {onManualInputPress ? (
               <ActionButton
-                disabled={buttonsDisabled}
+                disabled={buttonsDisabled || manualInputDisabled}
                 label="Isi manual"
                 variant="primary"
                 onPress={() => {
-                  if (handledManualFallbackFlowIdRef.current === state.flowId) {
+                  if (
+                    manualInputDisabled ||
+                    handledManualFallbackFlowIdRef.current === state.flowId
+                  ) {
                     return;
                   }
-                  handledManualFallbackFlowIdRef.current = state.flowId;
-                  onManualInputPress(state.reason, state.message);
+                  const didOpen = onManualInputPress(
+                    state.reason,
+                    state.message
+                  );
+                  if (didOpen === true) {
+                    handledManualFallbackFlowIdRef.current = state.flowId;
+                  }
                 }}
                 testID="manual-fallback-open-button"
               />
@@ -322,7 +335,9 @@ export function ReceiptShareView({
             <ActionButton
               disabled={buttonsDisabled}
               label="Tutup"
-              variant={onManualInputPress ? 'secondary' : 'primary'}
+              variant={
+                onManualInputPress ? 'secondary' : primaryActionVariant
+              }
               onPress={onDismiss}
               testID="receipt-dismiss-button"
             />
@@ -396,7 +411,7 @@ export function ReceiptShareView({
                 disabled={buttonsDisabled}
                 flex
                 label="Coba lagi"
-                variant="primary"
+                variant={primaryActionVariant}
                 onPress={() => onRetry(state.flowId)}
                 testID="receipt-retry-button"
               />
@@ -596,11 +611,17 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accentPressed,
   },
   primaryButtonDisabled: {
-    backgroundColor: colors.borderStrong,
+    borderWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
+    backgroundColor: colors.surfaceSubtle,
   },
   primaryButtonText: {
     ...typography.bodyStrong,
     color: colors.textInverse,
+  },
+  primaryButtonTextDisabled: {
+    ...typography.bodyStrong,
+    color: colors.textMuted,
   },
   secondaryButton: {
     borderWidth: layout.hairline,

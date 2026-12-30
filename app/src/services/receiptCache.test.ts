@@ -1,4 +1,5 @@
 import {
+  cleanupOrphanedQueuedReceiptImages,
   deleteCachedReceiptImage,
   encodeRawLocalPathToFileUri,
   isAppOwnedCacheFileUri,
@@ -221,6 +222,34 @@ describe('receiptCache service', () => {
         )
       ).toBe('file:///data/user/0/com.strugo.app/cache/diskon%2050%25.jpg');
     });
+
+    it('preserves already-encoded %20 and valid %XX sequences in file:// URIs without double-encoding while still encoding unencoded characters', () => {
+      expect(
+        encodeRawLocalPathToFileUri(
+          'file:///data/user/0/com.strugo.app/cache%20dir/receipt.jpg'
+        )
+      ).toBe('file:///data/user/0/com.strugo.app/cache%20dir/receipt.jpg');
+
+      expect(
+        encodeRawLocalPathToFileUri(
+          'file:///data/user/0/com.strugo.app/cache%20dir/bill#1.jpg'
+        )
+      ).toBe('file:///data/user/0/com.strugo.app/cache%20dir/bill%231.jpg');
+
+      expect(
+        encodeRawLocalPathToFileUri(
+          'file:///data/user/0/com.strugo.app/cache%20dir/caf%C3%A9.jpg'
+        )
+      ).toBe('file:///data/user/0/com.strugo.app/cache%20dir/caf%C3%A9.jpg');
+
+      expect(
+        encodeRawLocalPathToFileUri(
+          '/data/user/0/com.strugo.app/cache dir/diskon 50%.jpg'
+        )
+      ).toBe(
+        'file:///data/user/0/com.strugo.app/cache%20dir/diskon%2050%25.jpg'
+      );
+    });
   });
 
   describe('deleteCachedReceiptImage', () => {
@@ -387,6 +416,225 @@ describe('receiptCache service', () => {
       ).resolves.toBe(traversalUri);
 
       expect(moveFile).not.toHaveBeenCalled();
+    });
+
+    it('moves files inside a percent-encoded cache%20dir without %2520 double-encoding and rejects encoded traversal', async () => {
+      const encodedCacheDir = 'file:///data/user/0/com.strugo.app/cache%20dir/';
+      const sourceUri =
+        'file:///data/user/0/com.strugo.app/cache%20dir/receipt.jpg';
+      const constructedUris: string[] = [];
+      const movedDestinations: string[] = [];
+
+      class MockExpoFile {
+        readonly uri: string;
+        readonly exists: boolean;
+
+        constructor(uri: string) {
+          this.uri = uri;
+          constructedUris.push(uri);
+          this.exists = uri === sourceUri;
+        }
+
+        move(destination: MockExpoFile) {
+          movedDestinations.push(destination.uri);
+        }
+
+        delete() {
+          // noop
+        }
+      }
+
+      jest.resetModules();
+      jest.doMock('expo-file-system', () => ({
+        Paths: { cache: { uri: encodedCacheDir } },
+        File: MockExpoFile,
+      }));
+
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const freshModule = require('./receiptCache') as typeof import('./receiptCache');
+
+        const isolatedUri = await freshModule.isolateCachedReceiptImage(
+          sourceUri,
+          'queued-space-1'
+        );
+
+        expect(isolatedUri).toBe(
+          'file:///data/user/0/com.strugo.app/cache%20dir/strugo-queued-queued-space-1.jpg'
+        );
+        expect(movedDestinations).toEqual([
+          'file:///data/user/0/com.strugo.app/cache%20dir/strugo-queued-queued-space-1.jpg',
+        ]);
+        expect(
+          constructedUris.some((uri) => uri.includes('%2520'))
+        ).toBe(false);
+
+        // Encoded traversal inside cache%20dir must still be rejected.
+        for (const traversalUri of [
+          'file:///data/user/0/com.strugo.app/cache%20dir/%2e%2e/files/secret.jpg',
+          'file:///data/user/0/com.strugo.app/cache%20dir/sub%2f..%2fsecret.jpg',
+          'file:///data/user/0/com.strugo.app/cache%20dir/sub%5c..%5csecret.jpg',
+          'file:///data/user/0/com.strugo.app/cache%20dir/bad%00.jpg',
+        ]) {
+          expect(
+            freshModule.isAppOwnedCacheFileUri(traversalUri, encodedCacheDir)
+          ).toBe(false);
+        }
+      } finally {
+        jest.dontMock('expo-file-system');
+        jest.resetModules();
+      }
+    });
+
+    it('rolls back the copied destination file when sourceFile.delete throws in the copy fallback', async () => {
+      const sourceUri =
+        'file:///data/user/0/com.strugo.app/cache/receipt-copy-fallback.jpg';
+      const expectedDestinationUri =
+        'file:///data/user/0/com.strugo.app/cache/strugo-queued-rollback-1.jpg';
+      const copiedDestinations: string[] = [];
+      const deletedUris: string[] = [];
+
+      class MockCopyOnlyFile {
+        readonly uri: string;
+        exists: boolean;
+
+        constructor(uri: string) {
+          this.uri = uri;
+          this.exists = uri === sourceUri;
+        }
+
+        copy(destination: MockCopyOnlyFile) {
+          copiedDestinations.push(destination.uri);
+          destination.exists = true;
+        }
+
+        delete() {
+          if (this.uri === sourceUri) {
+            throw new Error('EPERM deleting source');
+          }
+          deletedUris.push(this.uri);
+          this.exists = false;
+        }
+      }
+
+      jest.resetModules();
+      jest.doMock('expo-file-system', () => ({
+        Paths: { cache: { uri: APP_CACHE_URI } },
+        File: MockCopyOnlyFile,
+      }));
+
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const freshModule = require('./receiptCache') as typeof import('./receiptCache');
+
+        const resultUri = await freshModule.isolateCachedReceiptImage(
+          sourceUri,
+          'rollback-1'
+        );
+
+        expect(resultUri).toBe(sourceUri);
+        expect(copiedDestinations).toEqual([expectedDestinationUri]);
+        expect(deletedUris).toEqual([expectedDestinationUri]);
+      } finally {
+        jest.dontMock('expo-file-system');
+        jest.resetModules();
+      }
+    });
+  });
+
+  describe('cleanupOrphanedQueuedReceiptImages', () => {
+    it('deletes only app-owned cache files starting with strugo-queued- and ignores other files or external paths', async () => {
+      const deleteFile = jest.fn();
+      const storage: ReceiptCacheStorage = {
+        getCacheDirectoryUri: () => APP_CACHE_URI,
+        deleteFile,
+        listCacheFileUris: () => [
+          'file:///data/user/0/com.strugo.app/cache/strugo-queued-orphan-1.jpg',
+          'file:///data/user/0/com.strugo.app/cache/strugo-queued-orphan-2.png',
+          'file:///data/user/0/com.strugo.app/cache/IMG_12345.jpg',
+          'file:///data/user/0/com.strugo.app/cache/notes.txt',
+          'file:///storage/emulated/0/DCIM/Camera/strugo-queued-external.jpg',
+          'file:///data/user/0/com.strugo.app/cache/../files/strugo-queued-escape.jpg',
+          'file:///data/user/0/com.strugo.app/cache2/strugo-queued-sibling.jpg',
+        ],
+      };
+
+      const deletedCount = await cleanupOrphanedQueuedReceiptImages(storage);
+
+      expect(deletedCount).toBe(2);
+      expect(deleteFile).toHaveBeenCalledTimes(2);
+      expect(deleteFile).toHaveBeenCalledWith(
+        'file:///data/user/0/com.strugo.app/cache/strugo-queued-orphan-1.jpg'
+      );
+      expect(deleteFile).toHaveBeenCalledWith(
+        'file:///data/user/0/com.strugo.app/cache/strugo-queued-orphan-2.png'
+      );
+    });
+
+    it('skips queued files protected by shouldSkipUri and lists via expo-file-system Directory safely', async () => {
+      const deletedUris: string[] = [];
+      const activeUri =
+        'file:///data/user/0/com.strugo.app/cache/strugo-queued-active.jpg';
+      const orphanUri =
+        'file:///data/user/0/com.strugo.app/cache/strugo-queued-old.jpg';
+      const normalUri =
+        'file:///data/user/0/com.strugo.app/cache/regular-photo.jpg';
+
+      class MockExpoFile {
+        readonly uri: string;
+        readonly exists = true;
+
+        constructor(uri: string) {
+          this.uri = uri;
+        }
+
+        delete() {
+          deletedUris.push(this.uri);
+        }
+      }
+
+      class MockExpoDirectory {
+        readonly uri: string;
+        readonly exists = true;
+
+        constructor(uri: string) {
+          this.uri = uri;
+        }
+
+        list() {
+          return [
+            new MockExpoFile(activeUri),
+            new MockExpoFile(orphanUri),
+            new MockExpoFile(normalUri),
+            new MockExpoDirectory(
+              'file:///data/user/0/com.strugo.app/cache/strugo-queued-subdir'
+            ),
+          ];
+        }
+      }
+
+      jest.resetModules();
+      jest.doMock('expo-file-system', () => ({
+        Paths: { cache: { uri: APP_CACHE_URI } },
+        File: MockExpoFile,
+        Directory: MockExpoDirectory,
+      }));
+
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const freshModule = require('./receiptCache') as typeof import('./receiptCache');
+
+        const deletedCount =
+          await freshModule.cleanupOrphanedQueuedReceiptImages(undefined, {
+            shouldSkipUri: (uri) => uri === activeUri,
+          });
+
+        expect(deletedCount).toBe(1);
+        expect(deletedUris).toEqual([orphanUri]);
+      } finally {
+        jest.dontMock('expo-file-system');
+        jest.resetModules();
+      }
     });
   });
 });

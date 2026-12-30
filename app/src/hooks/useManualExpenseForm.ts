@@ -311,7 +311,8 @@ export function useManualExpenseForm({
     if (isSubmittingRef.current || frozenSubmissionRef.current !== null) {
       return;
     }
-    isDateEditedRef.current = value.trim() !== todayDateRef.current;
+    // Preserve any manually entered date across midnight rollover, even if it matches today.
+    isDateEditedRef.current = true;
     spentOnRef.current = value;
     setSpentOnState(value);
     setFieldErrors((prev) =>

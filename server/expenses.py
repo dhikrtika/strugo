@@ -190,7 +190,7 @@ def save_receipt(db: Session, user_id: int, body: ReceiptRequest):
                 Expense.merchant == receipt.merchant,
                 Expense.spent_on == spent_on,
             )
-            .order_by(Expense.created_at.desc())
+            .order_by(Expense.created_at.desc(), Expense.id.desc())
             .limit(1)
         )
         if duplicate is not None:

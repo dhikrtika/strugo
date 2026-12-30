@@ -336,6 +336,8 @@ def get_expense(
     )
     if expense is None:
         raise HTTPException(404, "expense_not_found")
+    # As in get_current_user, do not hold a connection while waiting for a thread.
+    db.close()
     return expense
 
 

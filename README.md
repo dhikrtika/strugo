@@ -39,7 +39,7 @@
 
 <p align="center"><sub>Ini rancangan tampilan baru dengan data contoh. Layarnya belum dibuat di aplikasi.</sub></p>
 
-Strugo ditujukan untuk mahasiswa di Indonesia yang sering bayar pakai QRIS dan ingin tahu uangnya masih cukup sampai akhir bulan. Proyek ini masih dikembangkan dan belum dirilis.
+Strugo adalah aplikasi open source untuk mahasiswa di Indonesia yang sering bayar pakai QRIS dan ingin tahu uangnya masih cukup sampai akhir bulan. Proyek ini masih dikembangkan dan belum dirilis.
 
 ## Yang sudah bisa
 
@@ -134,3 +134,7 @@ Setiap perubahan lewat lima langkah:
 3. Buka pull request (PR) ke `main` dan tautkan issue.
 4. Minta satu review dari rekan tim dan tunggu persetujuannya.
 5. Gabungkan PR dengan **Squash and merge**.
+
+## Lisensi
+
+Strugo memakai [lisensi MIT](LICENSE).

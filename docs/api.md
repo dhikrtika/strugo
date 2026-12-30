@@ -132,7 +132,7 @@ Jika `is_clear` bernilai `false`, app membuka form dan mengisi bagian yang terba
 
 Alamat ini tidak mengembalikan 422 `amount_not_found`. Jika isi kiriman salah, balasannya 422 `validation_error`.
 
-Batasnya 60 permintaan per menit per alamat IP. Angka ini bisa berubah. Beberapa HP di satu jaringan Wi-Fi bisa memakai alamat IP yang sama.
+Batasnya 60 permintaan per menit per alamat IP. Untuk IPv6, alamat dalam satu jaringan `/64` dihitung bersama. Angka ini bisa berubah. Beberapa HP di satu jaringan Wi-Fi bisa memakai alamat IP yang sama.
 
 Jika melewati batas, balasannya 429. Header `Retry-After` berisi waktu tunggu dalam detik.
 

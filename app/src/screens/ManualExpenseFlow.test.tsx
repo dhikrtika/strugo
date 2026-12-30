@@ -3239,4 +3239,512 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
 
     await app.unmount();
   });
+
+  it('completes 201 save cleanly, shows saved confirmation instead of pending card, and resets form even when pendingManualExpenseStorage.clear() rejects', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    let storedRecord: CreateManualExpensePayload | null = null;
+    const rejectingClearStorage: PendingManualExpenseStorage = {
+      load: jest.fn(
+        async (): Promise<PendingManualExpenseLoadResult> => ({
+          ok: true,
+          payload: storedRecord,
+        })
+      ),
+      save: jest.fn(async (_accountKey, payload) => {
+        storedRecord = payload;
+      }),
+      clear: jest
+        .fn()
+        .mockRejectedValue(new Error('SecureStore clear rejected')),
+    };
+
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockResolvedValueOnce(createJsonResponse(201, SAMPLE_SAVED_EXPENSE));
+
+    const app = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={rejectingClearStorage}
+      />
+    );
+
+    await openManualForm();
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '25000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+
+    // Attempt 1 drops -> persists pending and enters uncertain_retry.
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-uncertain-banner')).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByTestId('manual-expense-back-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('home-pending-manual-card')).toBeTruthy();
+    });
+
+    // Attempt 2 succeeds with 201 while storage.clear() rejects!
+    await fireEvent.press(
+      screen.getByTestId('home-resume-pending-manual-button')
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-uncertain-banner')).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-saved-card')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('home-pending-manual-card')).toBeNull();
+    expect(screen.getByTestId('manual-saved-merchant')).toHaveTextContent(
+      'Fotokopi Kampus'
+    );
+    expect(rejectingClearStorage.clear).toHaveBeenCalledTimes(1);
+
+    // Reopening the manual form must start clean and unlocked (never frozen/uncertain).
+    await openManualForm();
+    expect(screen.queryByTestId('manual-expense-uncertain-banner')).toBeNull();
+    expect(screen.getByTestId('manual-amount-input').props.value).toBe('');
+    expect(screen.getByTestId('manual-amount-input').props.editable).toBe(true);
+    expect(screen.getByTestId('manual-merchant-input').props.value).toBe('');
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    await app.unmount();
+  });
+
+  it('resets useManualExpenseForm state and calls onSaved + onPendingSubmissionChange(null) even when pendingExpenseStorage.clear() rejects on 201', async () => {
+    const onSaved = jest.fn();
+    const onPendingSubmissionChange = jest.fn();
+    const rejectingClearStorage: PendingManualExpenseStorage = {
+      load: jest.fn().mockResolvedValue({ ok: true, payload: null }),
+      save: jest.fn().mockResolvedValue(undefined),
+      clear: jest.fn().mockRejectedValue(new Error('Clear exploded')),
+    };
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValueOnce(createJsonResponse(201, SAMPLE_SAVED_EXPENSE));
+
+    const hook = await renderHook(() =>
+      useManualExpenseForm({
+        apiUrl: FAKE_API_URL,
+        authToken: FAKE_TOKEN_A,
+        accountKey: 'acct:test',
+        pendingExpenseStorage: rejectingClearStorage,
+        createExpense: (options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock }),
+        createRequestId: () => FAKE_REQUEST_ID_1,
+        getTodayLocalDate: () => '2026-12-29',
+        onSaved,
+        onPendingSubmissionChange,
+      })
+    );
+
+    await act(async () => {
+      hook.result.current.setAmountText('25000');
+      hook.result.current.setMerchant('Fotokopi Kampus');
+    });
+
+    await act(async () => {
+      await hook.result.current.submit();
+    });
+
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved).toHaveBeenCalledWith(SAMPLE_SAVED_EXPENSE);
+    expect(onPendingSubmissionChange).toHaveBeenLastCalledWith(null);
+    expect(hook.result.current.submissionStatus).toBe('idle');
+    expect(hook.result.current.isFormLocked).toBe(false);
+    expect(hook.result.current.amountText).toBe('');
+    expect(hook.result.current.merchant).toBe('');
+
+    await hook.unmount();
+  });
+
+  it('falls back to empty-string overwrite when SecureStore.deleteItemAsync fails after 201 so a full app restart never resurfaces the saved expense as uncertain', async () => {
+    let raw: string | null = null;
+    const deleteMock = jest.fn(async () => {
+      throw new Error('SecureStore delete I/O error');
+    });
+    const setMock = jest.fn(
+      async (
+        _key: string,
+        value: string,
+        _options?: SecureStoreWriteOptions
+      ) => {
+        raw = value;
+      }
+    );
+    const flakyDeleteStore: SecureStoreAdapter = {
+      WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
+      getItemAsync: jest.fn(async () => raw),
+      setItemAsync: setMock,
+      deleteItemAsync: deleteMock,
+    };
+
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockResolvedValueOnce(createJsonResponse(201, SAMPLE_SAVED_EXPENSE));
+
+    const firstApp = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={createPendingManualExpenseStorage(
+          flakyDeleteStore
+        )}
+      />
+    );
+
+    await openManualForm();
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '25000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+
+    // Attempt 1 drops -> pending saved to store.
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-uncertain-banner')).toBeTruthy();
+    });
+
+    // Attempt 2 succeeds with 201 -> deleteItemAsync fails, setItemAsync('') fallback overwrites.
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-saved-card')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('home-pending-manual-card')).toBeNull();
+    expect(deleteMock).toHaveBeenCalledTimes(2);
+    expect(raw).toBe('');
+
+    await firstApp.unmount();
+
+    // Cold app restart with a brand-new storage instance reading the same backing store.
+    const restartedApp = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={createPendingManualExpenseStorage(
+          flakyDeleteStore
+        )}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('home-screen')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('home-pending-manual-card')).toBeNull();
+
+    await openManualForm();
+    expect(screen.queryByTestId('manual-expense-uncertain-banner')).toBeNull();
+    expect(screen.getByTestId('manual-amount-input').props.value).toBe('');
+
+    await restartedApp.unmount();
+  });
+
+  it('retries clearing stale disk storage on AppState change when both deleteItemAsync and setItemAsync fail right after 201 so a later restart stays clean', async () => {
+    const appStateListeners: ((state: AppStateStatus) => void)[] = [];
+    jest
+      .spyOn(AppState, 'addEventListener')
+      .mockImplementation((_type, listener) => {
+        appStateListeners.push(listener);
+        return {
+          remove: jest.fn(() => {
+            const idx = appStateListeners.indexOf(listener);
+            if (idx >= 0) {
+              appStateListeners.splice(idx, 1);
+            }
+          }),
+        };
+      });
+
+    let raw: string | null = null;
+    let shouldFailWrites = false;
+    const flakyStore: SecureStoreAdapter = {
+      WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
+      getItemAsync: jest.fn(async () => raw),
+      setItemAsync: jest.fn(async (_key, value) => {
+        if (shouldFailWrites) {
+          throw new Error('Transient Keystore write failure');
+        }
+        raw = value;
+      }),
+      deleteItemAsync: jest.fn(async () => {
+        if (shouldFailWrites) {
+          throw new Error('Transient Keystore delete failure');
+        }
+        raw = null;
+      }),
+    };
+
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockResolvedValueOnce(createJsonResponse(201, SAMPLE_SAVED_EXPENSE));
+
+    const firstApp = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={createPendingManualExpenseStorage(flakyStore)}
+      />
+    );
+
+    await openManualForm();
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '25000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+
+    // Attempt 1 drops -> pending persisted to disk.
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-uncertain-banner')).toBeTruthy();
+    });
+
+    // Both delete and overwrite fail right when 201 returns.
+    shouldFailWrites = true;
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-saved-card')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('home-pending-manual-card')).toBeNull();
+    expect(raw).not.toBeNull();
+
+    // Keystore recovers, then the app moves to background -> deferred clear wipes disk!
+    shouldFailWrites = false;
+    await act(async () => {
+      for (const listener of [...appStateListeners]) {
+        listener('background');
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(raw).toBeNull();
+    });
+
+    await firstApp.unmount();
+
+    // Cold app restart with a brand-new storage instance MUST NOT resurface the saved expense.
+    const restartedApp = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={createPendingManualExpenseStorage(flakyStore)}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('home-screen')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('home-pending-manual-card')).toBeNull();
+
+    await restartedApp.unmount();
+  });
+
+  it('unlocks form and surfaces validation_error, non-retryable 4xx, and 401 session_expired cleanly even when pendingManualExpenseStorage.clear() rejects', async () => {
+    const createIdMock = jest
+      .fn<string, []>()
+      .mockReturnValueOnce(FAKE_REQUEST_ID_1)
+      .mockReturnValueOnce(FAKE_REQUEST_ID_2);
+
+    const rejectingClearStorage: PendingManualExpenseStorage = {
+      load: jest.fn().mockResolvedValue({ ok: true, payload: null }),
+      save: jest.fn().mockResolvedValue(undefined),
+      clear: jest.fn().mockRejectedValue(new Error('SecureStore clear failed')),
+    };
+
+    // Part A: 422 validation_error while clear() rejects -> unlocks form & shows field error.
+    const validationFetch = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockResolvedValueOnce(
+        createJsonResponse(422, {
+          error: {
+            code: 'validation_error',
+            message: 'Ada isian yang perlu diperbaiki.',
+            fields: { amount: 'Nominal tidak valid.' },
+          },
+        })
+      )
+      .mockResolvedValueOnce(createJsonResponse(201, SAMPLE_SAVED_EXPENSE));
+
+    const appA = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: validationFetch })
+        }
+        createRequestId={createIdMock}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={rejectingClearStorage}
+      />
+    );
+
+    await openManualForm();
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '25000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-uncertain-banner')).toBeTruthy();
+    });
+
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-amount-error')).toHaveTextContent(
+        'Nominal tidak valid.'
+      );
+    });
+    expect(screen.queryByTestId('manual-expense-uncertain-banner')).toBeNull();
+    expect(screen.getByTestId('manual-amount-input').props.editable).toBe(true);
+    expect(screen.getByTestId('manual-expense-submit-button')).toHaveTextContent(
+      'Simpan'
+    );
+
+    // Editing and resubmitting mints a fresh request_id and succeeds.
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '15000'
+    );
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-saved-card')).toBeTruthy();
+    });
+    expect(
+      JSON.parse(String(validationFetch.mock.calls[2][1]?.body)).request_id
+    ).toBe(FAKE_REQUEST_ID_2);
+    await appA.unmount();
+
+    // Part B: Definitive non-retryable 400 server_error while clear() rejects -> unlocks form & shows error.
+    const nonRetryableFetch = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValueOnce(
+        createJsonResponse(400, {
+          error: {
+            code: 'bad_request',
+            message: 'Permintaan tidak dapat diproses.',
+          },
+        })
+      );
+
+    const appB = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: nonRetryableFetch })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={rejectingClearStorage}
+      />
+    );
+
+    await openManualForm();
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '25000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-form-error')).toHaveTextContent(
+        'Permintaan tidak dapat diproses. Periksa kembali isian atau coba lagi.'
+      );
+    });
+    expect(screen.queryByTestId('manual-expense-uncertain-banner')).toBeNull();
+    expect(screen.getByTestId('manual-amount-input').props.editable).toBe(true);
+    expect(screen.getByTestId('manual-expense-submit-button')).toHaveTextContent(
+      'Simpan'
+    );
+    await appB.unmount();
+
+    // Part C: 401 session_expired while clear() rejects -> still triggers session expiration & LoginScreen.
+    const clearStoredSession = jest.fn().mockResolvedValue(true);
+    const onSessionExpired = jest.fn();
+    const unauthorizedFetch = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValueOnce(
+        createJsonResponse(401, {
+          error: {
+            code: 'invalid_session',
+            message: 'Sesi berakhir. Silakan masuk lagi.',
+          },
+        })
+      );
+
+    const appC = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        clearStoredSession={clearStoredSession}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: unauthorizedFetch })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-29'}
+        onSessionExpired={onSessionExpired}
+        pendingExpenseStorage={rejectingClearStorage}
+      />
+    );
+
+    await openManualForm();
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '25000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('login-session-expired-banner')).toBeTruthy();
+    });
+    expect(onSessionExpired).toHaveBeenCalledWith(
+      'Sesi berakhir. Silakan masuk lagi.',
+      FAKE_TOKEN_A
+    );
+    await appC.unmount();
+  });
 });

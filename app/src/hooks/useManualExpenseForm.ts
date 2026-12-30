@@ -268,7 +268,9 @@ export function useManualExpenseForm({
 
     previousAuthTokenRef.current = normalizedAuthToken;
     if (pendingExpenseStorage) {
-      void pendingExpenseStorage.clear();
+      void Promise.resolve()
+        .then(() => pendingExpenseStorage.clear())
+        .catch(() => false);
     }
     onPendingSubmissionChange?.(null);
     resetFormState();
@@ -350,12 +352,19 @@ export function useManualExpenseForm({
     setFormError(null);
   }, [refreshTodayDate]);
 
-  const clearPersistedPending = useCallback(async () => {
+  const clearPersistedPending = useCallback(async (): Promise<boolean> => {
     frozenSubmissionRef.current = null;
-    if (pendingExpenseStorage) {
-      await pendingExpenseStorage.clear();
-    }
     onPendingSubmissionChange?.(null);
+    if (!pendingExpenseStorage) {
+      return true;
+    }
+
+    try {
+      const cleared = await pendingExpenseStorage.clear();
+      return cleared !== false;
+    } catch {
+      return false;
+    }
   }, [onPendingSubmissionChange, pendingExpenseStorage]);
 
   const submit = useCallback(async () => {
@@ -479,7 +488,6 @@ export function useManualExpenseForm({
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
       }
-      isSubmittingRef.current = false;
 
       switch (result.kind) {
         case 'aborted':
@@ -493,9 +501,7 @@ export function useManualExpenseForm({
           if (!mountedRef.current || generation !== formGenerationRef.current) {
             return;
           }
-          setFieldErrors({});
-          setFormError(null);
-          setSubmissionStatus('idle');
+          resetFormState();
           onSaved?.(result.expense);
           return;
 
@@ -537,6 +543,7 @@ export function useManualExpenseForm({
           if (!mountedRef.current || generation !== formGenerationRef.current) {
             return;
           }
+          isSubmittingRef.current = false;
           setFormError(result.message);
           setSubmissionStatus('idle');
           onSessionExpired?.(result.message, submittedToken);
@@ -588,6 +595,7 @@ export function useManualExpenseForm({
     onSessionExpired,
     pendingExpenseStorage,
     requestTimeoutMs,
+    resetFormState,
   ]);
 
   const yesterdayDate = shiftCalendarDate(todayDate, -1);

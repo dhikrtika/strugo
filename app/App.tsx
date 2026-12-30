@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  AppState,
+  StyleSheet,
+  Text,
+  View,
+  type AppStateStatus,
+} from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useShareIntent } from 'expo-share-intent';
 import {
@@ -187,6 +194,79 @@ export function StrugoApp({
     [pendingExpenseStorage]
   );
 
+  const [isPendingClearRetryNeeded, setIsPendingClearRetryNeeded] =
+    useState(false);
+
+  const mountedRef = useRef(true);
+  const pendingClearRetryNeededRef = useRef(false);
+  const inFlightPendingSaveCountRef = useRef(0);
+  const pendingStorageWriteGenRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const setPendingClearRetryNeeded = useCallback((needed: boolean) => {
+    pendingClearRetryNeededRef.current = needed;
+    if (mountedRef.current) {
+      setIsPendingClearRetryNeeded(needed);
+    }
+  }, []);
+
+  useEffect(() => {
+    pendingClearRetryNeededRef.current = false;
+    inFlightPendingSaveCountRef.current = 0;
+    pendingStorageWriteGenRef.current += 1;
+    setIsPendingClearRetryNeeded(false);
+  }, [activePendingStorage]);
+
+  const trackedPendingStorage = useMemo<PendingManualExpenseStorage>(
+    () => ({
+      load: (accountKey, options) =>
+        activePendingStorage.load(accountKey, options),
+      save: async (accountKey, payload) => {
+        const writeGen = ++pendingStorageWriteGenRef.current;
+        inFlightPendingSaveCountRef.current += 1;
+        try {
+          await activePendingStorage.save(accountKey, payload);
+          if (writeGen === pendingStorageWriteGenRef.current) {
+            setPendingClearRetryNeeded(false);
+          }
+        } finally {
+          inFlightPendingSaveCountRef.current = Math.max(
+            0,
+            inFlightPendingSaveCountRef.current - 1
+          );
+        }
+      },
+      clear: async () => {
+        const writeGen = ++pendingStorageWriteGenRef.current;
+        try {
+          const cleared = await activePendingStorage.clear();
+          if (writeGen === pendingStorageWriteGenRef.current) {
+            setPendingClearRetryNeeded(cleared === false);
+          }
+          return cleared;
+        } catch (error) {
+          if (writeGen === pendingStorageWriteGenRef.current) {
+            setPendingClearRetryNeeded(true);
+          }
+          throw error;
+        }
+      },
+    }),
+    [activePendingStorage, setPendingClearRetryNeeded]
+  );
+
+  const safeClearPendingStorage = useCallback(() => {
+    void Promise.resolve()
+      .then(() => trackedPendingStorage.clear())
+      .catch(() => false);
+  }, [trackedPendingStorage]);
+
   const initialSession = useMemo<AuthSession | null | undefined>(() => {
     if (authToken === undefined) {
       return undefined;
@@ -360,6 +440,42 @@ export function StrugoApp({
     };
   }, [discardDeferredShare]);
 
+  // If a prior pending-storage clear failed (e.g. transient Keystore error right
+  // after 201), subscribe to AppState only while a retry is needed so an
+  // already-saved expense cannot resurface after a later restart.
+  useEffect(() => {
+    if (!isPendingClearRetryNeeded) {
+      return;
+    }
+
+    const subscription = AppState.addEventListener(
+      'change',
+      (nextAppState: AppStateStatus) => {
+        if (nextAppState !== 'active' && nextAppState !== 'background') {
+          return;
+        }
+
+        if (
+          !pendingClearRetryNeededRef.current ||
+          inFlightPendingSaveCountRef.current > 0
+        ) {
+          return;
+        }
+
+        const currentState = pendingStorageStateRef.current;
+        if (currentState.status === 'ready' && currentState.pending !== null) {
+          return;
+        }
+
+        safeClearPendingStorage();
+      }
+    );
+
+    return () => {
+      subscription.remove();
+    };
+  }, [isPendingClearRetryNeeded, safeClearPendingStorage]);
+
   const activeToken = authSession?.token ?? null;
   const currentHydrationKey =
     authStatus === 'signed_in' && !isSigningOut && activeToken
@@ -400,16 +516,16 @@ export function StrugoApp({
         setManualExpenseModal({ open: false });
         setPendingHydration(null);
         setLastSavedManualExpense(null);
-        void activePendingStorage.clear();
+        safeClearPendingStorage();
         discardDeferredShare();
         onSessionExpired?.(message, rejectedToken);
       }
     },
     [
-      activePendingStorage,
       discardDeferredShare,
       handleSessionExpired,
       onSessionExpired,
+      safeClearPendingStorage,
     ]
   );
 
@@ -506,7 +622,7 @@ export function StrugoApp({
       setLastSavedManualExpense(null);
       discardDeferredShare();
       if (isSigningOut || switchedAwayFromAccount) {
-        void activePendingStorage.clear();
+        safeClearPendingStorage();
       }
     }
 
@@ -521,12 +637,12 @@ export function StrugoApp({
       resetReceiptFlow();
     }
   }, [
-    activePendingStorage,
     activeToken,
     authStatus,
     discardDeferredShare,
     isSigningOut,
     resetReceiptFlow,
+    safeClearPendingStorage,
   ]);
 
   // Hydrate any persisted pending manual expense for the currently signed-in account.
@@ -586,7 +702,7 @@ export function StrugoApp({
           return;
         }
 
-        const result = await activePendingStorage.load(derivedAccountKey, {
+        const result = await trackedPendingStorage.load(derivedAccountKey, {
           signal: controller.signal,
         });
         if (
@@ -657,13 +773,13 @@ export function StrugoApp({
       clearTimeout(timeoutId);
     };
   }, [
-    activePendingStorage,
     activeToken,
     authStatus,
     currentHydrationKey,
     isSigningOut,
     openManualFormFromResolvedPending,
     pendingStorageLoadTimeoutMs,
+    trackedPendingStorage,
   ]);
 
   useEffect(() => {
@@ -849,11 +965,16 @@ export function StrugoApp({
     setManualExpenseModal({ open: false });
     setPendingHydration(null);
     setLastSavedManualExpense(null);
-    void activePendingStorage.clear();
+    safeClearPendingStorage();
     discardDeferredShare();
     resetReceiptFlow();
     void signOut();
-  }, [activePendingStorage, discardDeferredShare, resetReceiptFlow, signOut]);
+  }, [
+    discardDeferredShare,
+    resetReceiptFlow,
+    safeClearPendingStorage,
+    signOut,
+  ]);
 
   const handleRetryClearStorage = useCallback(() => {
     void retryClearStoredSession();
@@ -1002,7 +1123,7 @@ export function StrugoApp({
             onPendingSubmissionChange={handlePendingSubmissionChange}
             onSaved={handleManualExpenseSaved}
             onSessionExpired={handleApiSessionExpired}
-            pendingExpenseStorage={activePendingStorage}
+            pendingExpenseStorage={trackedPendingStorage}
             requestTimeoutMs={requestTimeoutMs}
           />
         ) : (

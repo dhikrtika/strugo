@@ -239,6 +239,7 @@ export function createPendingManualExpenseStorage(
   let writeQueue: Promise<unknown> = Promise.resolve();
   let writeEpoch = 0;
   let loadGeneration = 0;
+  let needsPendingClear = false;
 
   const enqueueWrite = <T>(operation: () => Promise<T>): Promise<T> => {
     const next = writeQueue.then(operation, operation);
@@ -266,6 +267,20 @@ export function createPendingManualExpenseStorage(
       await pendingWrites;
 
       if (isStaleOrAborted()) {
+        return { ok: true, payload: null };
+      }
+
+      if (needsPendingClear) {
+        const expectedEpoch = writeEpoch;
+        await enqueueWrite(async () => {
+          if (!needsPendingClear || expectedEpoch !== writeEpoch) {
+            return;
+          }
+          const cleared = await clearRawStorage(store);
+          if (cleared) {
+            needsPendingClear = false;
+          }
+        });
         return { ok: true, payload: null };
       }
 
@@ -359,13 +374,19 @@ export function createPendingManualExpenseStorage(
             serialized
           );
         }
+
+        needsPendingClear = false;
       });
     },
 
     clear: () => {
       writeEpoch += 1;
       loadGeneration += 1;
-      return enqueueWrite(() => clearRawStorage(store));
+      return enqueueWrite(async () => {
+        const cleared = await clearRawStorage(store);
+        needsPendingClear = store !== null && !cleared;
+        return cleared;
+      });
     },
   };
 }

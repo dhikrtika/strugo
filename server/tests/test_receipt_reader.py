@@ -1232,3 +1232,26 @@ def test_unlabelled_name_needs_purchase_evidence():
     labelled = read_receipt("Berhasil\nMerchant: Iuran Bulanan\nTotal Rp75.000")
     assert not labelled.is_clear
     assert labelled.merchant == "Iuran Bulanan"
+
+
+@pytest.mark.parametrize("detail", [
+    "Total Rp1{}25.000", "Total Rp125{}.000", "Total Rp12{}5.000",
+    "2{}8 Des 2026\nTotal Rp125.000",
+    "Jumlah 2{}5\nHarga satuan Rp5.000\nTotal Rp125.000",
+    "Total Rp125.000\nCash Rp1{}50.000\nChange Rp25.000",
+    "Total Rp125.000\nCash Rp150.000\nChange Rp2{}5.000",
+])
+def test_controls_in_numbers_act_like_spaces(detail):
+    text = "WARUNG UJI\nBerhasil\n" + detail
+    assert read_receipt(text.format("")).is_clear
+    expected = read_receipt(text.format(" "))
+    assert not expected.is_clear
+    for codes in (range(10), range(11, 32), range(127, 160), range(0xd800, 0xe000)):
+        for code in codes:
+            assert read_receipt(text.format(chr(code))) == expected, hex(code)
+
+
+def test_controls_around_columns_preserve_receipt():
+    expected = read_receipt("WARUNG UJI\nBerhasil\nTotal Rp25.000")
+    assert expected.is_clear and expected.amount == 25000
+    assert read_receipt("\tWARUNG\tUJI\x00\r\n\x80Berhasil\udfff\r\n\tTotal\tRp25.000\x07") == expected

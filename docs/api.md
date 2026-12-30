@@ -30,7 +30,7 @@ Status: disepakati berdua pada 28 Desember 2026 ([issue #1](https://github.com/d
 | Kolom | Aturan |
 |---|---|
 | `amount` | Rupiah bulat, angka JSON dari 1 sampai 1000000000. Tulis `25000`, bukan `"25.000"`, `"25000"`, atau `25000.5`. |
-| `merchant` | Nama toko, 1 sampai 100 karakter setelah spasi di awal dan akhir dibuang. Boleh `null` jika nama toko tidak terbaca dari struk, termasuk saat memindahkan catatan dari HP. Saat edit, `null` ditolak. |
+| `merchant` | Nama toko, 1 sampai 100 karakter setelah spasi di awal dan akhir dibuang. Tidak boleh mengandung karakter NUL. Boleh `null` jika nama toko tidak terbaca dari struk, termasuk saat memindahkan catatan dari HP. Saat edit, `null` ditolak. |
 | `spent_on` | Tanggal transaksi di tempat pengguna, `YYYY-MM-DD`. Tanpa jam dan zona waktu, karena Indonesia punya tiga zona waktu. |
 | `month` | `YYYY-MM`. Bulan sebuah pengeluaran diambil dari `spent_on`, bukan dari `created_at`. |
 | `today` | Tanggal hari ini menurut HP, `YYYY-MM-DD`. Server tidak menebak tanggal pengguna. |
@@ -108,6 +108,10 @@ Balasan 200:
 ```
 
 `is_clear` bernilai `true` jika dan hanya jika `POST /v1/receipts` akan menerima struk baru itu (201) saat pemeriksaan dobel dilewati. Nominal selalu terisi. Jika nama toko tidak terbaca, `merchant` bernilai `null`. Jika tanggal tidak terbaca, `spent_on` memakai `today`.
+
+Server belum menyimpan apa pun. Tanpa login, jika `is_clear` bernilai `true`, app langsung menyimpan catatan di HP.
+
+Setelah login, app tetap menyimpan pengeluaran dari struk lewat `POST /v1/receipts`. Jika struk tidak jelas, app boleh memakai `POST /v1/receipts/read` untuk mengisi form.
 
 Contoh struk dengan dua nominal berbeda:
 
@@ -295,9 +299,13 @@ Balasan 200:
 
 ## Memindahkan catatan dari HP ke akun
 
-App membuat `request_id` saat membuat setiap catatan di HP. Setelah login, app mengirim tiap catatan lewat `POST /v1/expenses` dengan `request_id` yang sama. Di akun, `source` menjadi `"manual"`.
+App membuat `request_id` saat membuat setiap catatan di HP. Catatan yang belum pernah dikirim masih bisa diedit atau dihapus dan boleh dipindahkan ke akun yang sedang login.
 
-App menghapus catatan dari HP hanya setelah menerima 201. Jika koneksi putus, app melanjutkan nanti dengan `request_id` yang sama supaya tidak dobel. Keluar dari akun tidak menghapus catatan yang hanya ada di HP.
+Sebelum mengirim, app mencatat akun tujuan di HP untuk tiap catatan. App mengenali akun dari `sub` di token ID Google setelah login berhasil. App mengirim catatan lewat `POST /v1/expenses` dengan `request_id` semula. Di akun, `source` menjadi `"manual"`.
+
+Jika koneksi putus atau sesi kedaluwarsa sebelum app menerima 201, app hanya mencoba lagi untuk akun tujuan dengan `request_id` yang sama. Jika akun lain login, catatan tetap di HP. Keluar dari akun tidak menghapus catatan yang hanya ada di HP.
+
+Sejak dikirim sampai app menerima 201, catatan di HP tidak bisa diedit atau dihapus. Jika catatan sudah tersimpan, server membalas kiriman ulang dengan data yang pertama disimpan. Jadi, perubahan di HP bisa hilang. Setelah menerima 201, app menghapus catatan dari HP. Pengguna lalu bisa mengedit atau menghapusnya lewat akun.
 
 App memindahkan budget HP satu bulan demi satu bulan, dari yang terbaru ke yang terlama. Dengan begitu, budget bulan lama tidak terbawa ke bulan baru yang belum diperiksa.
 

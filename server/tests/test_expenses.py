@@ -89,7 +89,7 @@ def test_manual_expense(db, headers, amount, merchant):
 @pytest.mark.parametrize("field, value", [
     ("amount", 0), ("amount", -1), ("amount", 1000000001), ("amount", 25000.5),
     ("amount", 25000.0), ("amount", "25000"), ("amount", True), ("amount", None),
-    ("merchant", None), ("merchant", ""), ("merchant", " \t\u2003 "),
+    ("merchant", ""), ("merchant", " \t\u2003 "),
     ("merchant", "a" * 101), ("merchant", "a\x00b"), ("merchant", 123),
     ("spent_on", "2026-02-29"), ("spent_on", "2026-1-5"), ("spent_on", "20260105"),
     ("spent_on", "2026-12-28T00:00:00"), ("spent_on", 1798416000), ("spent_on", None),
@@ -101,6 +101,37 @@ def test_invalid_on_both_save_and_edit(db, headers, field, value):
     response = client.patch(f"{PATH}/{original['id']}", headers=headers, json={field: value})
     assert_invalid(response, field)
     assert listed(headers) == {"expenses": [original]}
+
+
+def test_null_merchant_is_still_invalid_on_edit(headers):
+    original = receipt(headers)
+    response = client.patch(f"{PATH}/{original['id']}", headers=headers, json={"merchant": None})
+    assert_invalid(response, "merchant")
+    assert listed(headers) == {"expenses": [original]}
+
+
+def test_null_merchant_import_retry_and_duplicate(db, headers):
+    missing = {key: value for key, value in EXAMPLE.items() if key != "merchant"}
+    assert_invalid(client.post(PATH, headers=headers, json=missing), "merchant")
+    saved = save(headers, merchant=None)
+    assert saved.status_code == 201
+    original = saved.json()
+    assert original["merchant"] is None
+    assert original["source"] == "manual"
+    retry = save(headers, merchant=None, amount=1)
+    assert retry.status_code == 201
+    assert retry.json() == original
+
+    body = {
+        "request_id": str(uuid4()), "today": EXAMPLE["spent_on"],
+        "text": "Pembayaran QRIS Lunas\nTotal Rp15.000",
+    }
+    duplicate = client.post("/v1/receipts", headers=headers, json=body)
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "possible_duplicate"
+    assert duplicate.json()["expense"] == original
+    assert listed(headers) == {"expenses": [original]}
+    assert db.query(Expense).count() == 1
 
 
 def test_required_fields_and_retry_after_invalid_input(db, headers):
@@ -343,12 +374,13 @@ def test_openapi_request_shapes():
         schema = body["content"]["application/json"]["schema"]
         fields = schema["properties"]
         assert fields["amount"]["type"] == "integer"
-        assert fields["merchant"]["type"] == "string"
         assert fields["spent_on"]["format"] == "date"
         if operation is create:
             assert set(schema["required"]) == set(EXAMPLE)
+            assert {option["type"] for option in fields["merchant"]["anyOf"]} == {"string", "null"}
             assert fields["request_id"]["format"] == "uuid"
         else:
+            assert fields["merchant"]["type"] == "string"
             assert set(fields) == {"amount", "merchant", "spent_on"}
             assert not schema.get("required")
 

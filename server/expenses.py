@@ -34,7 +34,7 @@ class BudgetRequest(TypedDict):
 class ExpenseRequest(TypedDict):
     request_id: UUID
     amount: Amount
-    merchant: Merchant
+    merchant: Merchant | None
     spent_on: LocalDate
 
 

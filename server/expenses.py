@@ -5,11 +5,11 @@ from uuid import UUID
 
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, StringConstraints
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from models import Expense, User
+from models import Budget, Expense, User
 from receipt_reader import read_receipt
 
 
@@ -24,6 +24,10 @@ Amount = Annotated[int, Field(strict=True, ge=1, le=1000000000)]
 Merchant = Annotated[str, StringConstraints(
     strip_whitespace=True, min_length=1, max_length=100, pattern=r"^[^\x00]*$",
 )]
+
+
+class BudgetRequest(TypedDict):
+    amount: Amount
 
 
 class ExpenseRequest(TypedDict):
@@ -112,14 +116,44 @@ def save_manual(db: Session, user_id: int, body: ExpenseRequest):
     return insert_expense(db, expense, previous)
 
 
-def list_expenses(db: Session, user_id: int, first: date):
+def expenses_in_month(user_id: int, first: date):
     last = first.replace(day=monthrange(first.year, first.month)[1])
+    return and_(Expense.user_id == user_id, Expense.spent_on.between(first, last))
+
+
+def list_expenses(db: Session, user_id: int, first: date):
     rows = db.scalars(
         select(Expense)
-        .where(Expense.user_id == user_id, Expense.spent_on.between(first, last))
+        .where(expenses_in_month(user_id, first))
         .order_by(Expense.spent_on.desc(), Expense.created_at.desc(), Expense.id.desc())
     )
     return {"expenses": [expense_data(row) for row in rows]}
+
+
+def save_budget(db: Session, user_id: int, month: str, amount: int):
+    lock_expenses(db, user_id)
+    db.merge(Budget(user_id=user_id, month=month, amount=amount))
+    db.commit()
+    return {"month": month, "amount": amount}
+
+
+def monthly_summary(db: Session, user_id: int, month: str):
+    first = date.fromisoformat(month + "-01")
+    latest_budget = (
+        select(Budget.amount)
+        .where(Budget.user_id == user_id, Budget.month <= month)
+        .order_by(Budget.month.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    budget, total = db.execute(
+        select(latest_budget, func.coalesce(func.sum(Expense.amount), 0))
+        .where(expenses_in_month(user_id, first))
+    ).one()
+    return {
+        "month": month, "budget": budget, "total": total,
+        "remaining": budget - total if budget is not None else None,
+    }
 
 
 def update_expense(db: Session, expense: Expense, changes: ExpenseChanges):

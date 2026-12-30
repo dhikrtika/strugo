@@ -301,11 +301,15 @@ Balasan 200:
 
 App membuat `request_id` saat membuat setiap catatan di HP. Catatan yang belum pernah dikirim masih bisa diedit atau dihapus dan boleh dipindahkan ke akun yang sedang login.
 
-Sebelum mengirim, app mencatat akun tujuan di HP untuk tiap catatan. App mengenali akun dari `sub` di token ID Google setelah login berhasil. App mengirim catatan lewat `POST /v1/expenses` dengan `request_id` semula. Di akun, `source` menjadi `"manual"`.
+Setelah login berhasil, app mengenali akun dari `sub` di token ID Google yang dipakai saat login itu. App menyimpan `sub` hanya di HP. Sebelum mengirim, app mencatat akun tujuan di HP untuk tiap catatan. App mengirim catatan lewat `POST /v1/expenses` dengan `request_id` semula. Di akun, `source` menjadi `"manual"`.
 
-Jika koneksi putus atau sesi kedaluwarsa sebelum app menerima 201, app hanya mencoba lagi untuk akun tujuan dengan `request_id` yang sama. Jika akun lain login, catatan tetap di HP. Keluar dari akun tidak menghapus catatan yang hanya ada di HP.
+Saat mengirim, app mengunci catatan di HP agar tidak bisa diedit atau dihapus. Jika catatan sudah tersimpan, server membalas kiriman ulang dengan data yang pertama disimpan. Jadi, perubahan di HP bisa hilang.
 
-Sejak dikirim sampai app menerima 201, catatan di HP tidak bisa diedit atau dihapus. Jika catatan sudah tersimpan, server membalas kiriman ulang dengan data yang pertama disimpan. Jadi, perubahan di HP bisa hilang. Setelah menerima 201, app menghapus catatan dari HP. Pengguna lalu bisa mengedit atau menghapusnya lewat akun.
+- Setelah menerima 201, app menghapus catatan dari HP. Pengguna lalu bisa mengedit atau menghapusnya lewat akun.
+- Jika balasannya 422, server tidak menyimpan apa pun dari kiriman itu. App membuka kunci catatan dan tetap menyimpannya di HP. Pengguna bisa memperbaikinya sebelum app mengirim ulang dengan `request_id` yang sama.
+- Jika tidak ada balasan atau balasannya 401, 429, atau 500, catatan tetap terkunci di HP. App mencoba lagi hanya untuk akun tujuan dengan `request_id` yang sama.
+
+Jika akun lain login, catatan yang menunggu pengiriman ulang tetap di HP. Keluar dari akun tidak menghapus catatan yang hanya ada di HP.
 
 App memindahkan budget HP satu bulan demi satu bulan, dari yang terbaru ke yang terlama. Dengan begitu, budget bulan lama tidak terbawa ke bulan baru yang belum diperiksa.
 

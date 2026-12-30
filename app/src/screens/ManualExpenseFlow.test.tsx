@@ -56,6 +56,30 @@ jest.mock('expo-share-intent', () => ({
   useShareIntent: () => mockShareState,
 }));
 
+jest.mock('expo-crypto', () => {
+  const actual =
+    jest.requireActual<typeof import('expo-crypto')>('expo-crypto');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const nodeCrypto = require('crypto') as {
+    readonly createHash: (algorithm: string) => {
+      readonly update: (value: string) => {
+        readonly digest: (encoding: 'hex') => string;
+      };
+    };
+  };
+  return {
+    ...actual,
+    digestStringAsync: jest.fn(async (_algorithm: string, data: string) =>
+      nodeCrypto.createHash('sha256').update(data).digest('hex')
+    ),
+  };
+});
+
+async function openManualForm(): Promise<void> {
+  await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+  await screen.findByTestId('manual-expense-screen');
+}
+
 const FAKE_API_URL = 'http://10.0.2.2:8000';
 const FAKE_TOKEN_A = 'sample-session-token-account-a';
 const FAKE_TOKEN_B = 'sample-session-token-account-b';
@@ -181,11 +205,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       expect(screen.getByTestId('home-manual-expense-fab')).toBeTruthy();
     });
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('manual-expense-screen')).toBeTruthy();
-    });
+    await openManualForm();
 
     expect(screen.queryByTestId('manual-expense-fallback-banner')).toBeNull();
     expect(screen.getByText('Nama toko')).toBeTruthy();
@@ -288,7 +308,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
 
     // Empty submit rejects amount and merchant without firing HTTP.
     await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
@@ -395,7 +415,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     await fireEvent.changeText(
       screen.getByTestId('manual-amount-input'),
       '15000'
@@ -412,7 +432,9 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
     expect(screen.getByTestId('manual-expense-submit-button')).toHaveTextContent(
       'Menyimpan...'
     );
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
 
     await act(async () => {
       resolveRequest?.(createJsonResponse(201, SAMPLE_SAVED_EXPENSE));
@@ -455,7 +477,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     await fireEvent.changeText(
       screen.getByTestId('manual-amount-input'),
       '25000'
@@ -526,7 +548,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     await fireEvent.changeText(
       screen.getByTestId('manual-amount-input'),
       '15000'
@@ -580,7 +602,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     await fireEvent.changeText(
       screen.getByTestId('manual-amount-input'),
       '15000'
@@ -771,7 +793,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     await fireEvent.changeText(
       screen.getByTestId('manual-amount-input'),
       '15000'
@@ -782,7 +804,9 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
     );
     await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
     expect(capturedSignal?.aborted).toBe(false);
 
     // Switch from Account A to Account B while save is in flight.
@@ -804,10 +828,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
     expect(capturedSignal?.aborted).toBe(true);
 
     // Reopening the manual form under Account B starts clean with empty fields.
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
-    await waitFor(() => {
-      expect(screen.getByTestId('manual-amount-input')).toBeTruthy();
-    });
+    await openManualForm();
     expect(screen.getByTestId('manual-amount-input').props.value).toBe('');
     expect(screen.getByTestId('manual-merchant-input').props.value).toBe('');
   });
@@ -885,7 +906,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     await fireEvent.changeText(
       screen.getByTestId('manual-merchant-input'),
       'Warung Bu Sari'
@@ -985,7 +1006,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     await fireEvent.changeText(
       screen.getByTestId('manual-amount-input'),
       '25000'
@@ -1097,7 +1118,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     await fireEvent.changeText(
       screen.getByTestId('manual-amount-input'),
       '25000'
@@ -1173,13 +1194,12 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
     );
 
     // Clean form closes immediately without confirmation prompt.
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
-    expect(screen.getByTestId('manual-expense-screen')).toBeTruthy();
+    await openManualForm();
     await fireEvent.press(screen.getByTestId('manual-expense-back-button'));
     expect(screen.getByTestId('home-screen')).toBeTruthy();
 
     // Dirty form opens discard confirmation on Android hardware Back.
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     await fireEvent.changeText(
       screen.getByTestId('manual-amount-input'),
       '15000'
@@ -1243,7 +1263,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     await fireEvent.changeText(
       screen.getByTestId('manual-amount-input'),
       '25000'
@@ -1323,7 +1343,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     mockShareState = {
       isReady: true,
       hasShareIntent: true,
@@ -1377,7 +1397,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
 
     await render(<StrugoApp authToken={FAKE_TOKEN_A} />);
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     expect(screen.getByTestId('manual-date-input').props.value).toBe(
       '2026-12-29'
     );
@@ -1505,7 +1525,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     await fireEvent.changeText(
       screen.getByTestId('manual-amount-input'),
       '25000'
@@ -1636,7 +1656,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     await fireEvent.changeText(
       screen.getByTestId('manual-amount-input'),
       '25000'
@@ -1745,7 +1765,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
 
     // First shared receipt arrives and is queued.
     mockShareState = {
@@ -1788,7 +1808,9 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    expect(cleanupMock).toHaveBeenCalledWith(FAKE_IMAGE_URI_2);
+    await waitFor(() => {
+      expect(cleanupMock).toHaveBeenCalledWith(FAKE_IMAGE_URI_2);
+    });
     expect(cleanupMock).not.toHaveBeenCalledWith(FAKE_IMAGE_URI);
     expect(screen.getByTestId('manual-deferred-share-notice')).toHaveTextContent(
       /antre/i
@@ -1858,7 +1880,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     await fireEvent.changeText(
       screen.getByTestId('manual-amount-input'),
       '25000'
@@ -1909,6 +1931,10 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
         pendingExpenseStorage={slowStorageA}
       />
     );
+
+    await waitFor(() => {
+      expect(slowStorageA.load).toHaveBeenCalledTimes(1);
+    });
 
     await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
     expect(screen.queryByTestId('manual-expense-screen')).toBeNull();
@@ -1971,6 +1997,10 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       shareIntent: EMPTY_SHARE_INTENT,
     };
 
+    await waitFor(() => {
+      expect(slowStorageB.load).toHaveBeenCalledTimes(1);
+    });
+
     await fireEvent.press(screen.getByTestId('manual-fallback-open-button'));
     expect(screen.queryByTestId('manual-expense-screen')).toBeNull();
 
@@ -2025,7 +2055,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     await fireEvent.changeText(
       screen.getByTestId('manual-amount-input'),
       '25000'
@@ -2111,7 +2141,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       />
     );
 
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
 
     // First shared receipt arrives at FAKE_IMAGE_URI.
     mockShareState = {
@@ -2222,7 +2252,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
     );
 
     // Create a pending manual expense.
-    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await openManualForm();
     await fireEvent.changeText(
       screen.getByTestId('manual-amount-input'),
       '25000'

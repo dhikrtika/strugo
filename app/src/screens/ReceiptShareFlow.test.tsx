@@ -43,6 +43,25 @@ jest.mock('expo-share-intent', () => ({
   useShareIntent: () => mockShareState,
 }));
 
+jest.mock('expo-crypto', () => {
+  const actual =
+    jest.requireActual<typeof import('expo-crypto')>('expo-crypto');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const nodeCrypto = require('crypto') as {
+    readonly createHash: (algorithm: string) => {
+      readonly update: (value: string) => {
+        readonly digest: (encoding: 'hex') => string;
+      };
+    };
+  };
+  return {
+    ...actual,
+    digestStringAsync: jest.fn(async (_algorithm: string, data: string) =>
+      nodeCrypto.createHash('sha256').update(data).digest('hex')
+    ),
+  };
+});
+
 const FAKE_IMAGE_URI =
   'file:///data/user/0/com.strugo.app/cache/fake-qris-receipt.jpg';
 const FAKE_IMAGE_URI_2 =

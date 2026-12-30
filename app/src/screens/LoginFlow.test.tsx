@@ -47,6 +47,25 @@ jest.mock('expo-share-intent', () => ({
   useShareIntent: () => mockShareState,
 }));
 
+jest.mock('expo-crypto', () => {
+  const actual =
+    jest.requireActual<typeof import('expo-crypto')>('expo-crypto');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const nodeCrypto = require('crypto') as {
+    readonly createHash: (algorithm: string) => {
+      readonly update: (value: string) => {
+        readonly digest: (encoding: 'hex') => string;
+      };
+    };
+  };
+  return {
+    ...actual,
+    digestStringAsync: jest.fn(async (_algorithm: string, data: string) =>
+      nodeCrypto.createHash('sha256').update(data).digest('hex')
+    ),
+  };
+});
+
 const FAKE_API_URL = 'http://10.0.2.2:8000';
 const FAKE_CLIENT_ID = '1234567890-sample.apps.googleusercontent.com';
 const FAKE_GOOGLE_ID_TOKEN_A = 'sample-google-id-token-account-a';

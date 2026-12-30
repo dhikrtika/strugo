@@ -1,7 +1,7 @@
 """Invented receipts reconstructed from the audit and related boundary cases."""
 
 from datetime import date
-from time import perf_counter
+from time import perf_counter, process_time
 
 import pytest
 
@@ -9,6 +9,39 @@ from receipt_reader import read_receipt
 
 
 PAID = "Pembayaran QRIS Berhasil\nKedai Biru\nTotal Rp25.000"
+
+
+@pytest.mark.parametrize("status", [
+    "REF\nUND", "r e F\n\nu N d", "Re\nfund", "CAN\nCEL", "CAN\nCELLED",
+    "GA\nGAL", "BA\nTAL", "VO\nID", "FAI\nLED", "PENGEM\nBALIAN",
+])
+def test_split_status_blocks_payment(status):
+    result = read_receipt(f"{PAID}\n{status}")
+    assert not result.is_clear
+    assert result.amount is None
+
+
+@pytest.mark.parametrize("shop, detail, amount", [
+    ("Kopi Ref", "Total\n25000\nREF 12345", 25000),
+    ("Und Coffee", "Total 25.000,00\nNo. Ref\n0812345678", 25000),
+    ("Kedai Uji", "Total Rp25.000\nREF\n12345", 25000),
+    ("Kedai Uji", "Total 62812\nNo. Ref\nUND", 62812),
+    ("Kedai Uji", "Total 628.123.456", 628123456),
+    ("Kedai Cancel", "Total Rp25.000", 25000),
+    ("Kopi Payl Ater", "Total Rp25.000", 25000),
+])
+def test_valid_totals_and_references_stay_clear(shop, detail, amount):
+    result = read_receipt(f"Pembayaran QRIS Berhasil\n{shop}\n{detail}")
+    assert result.is_clear
+    assert (result.merchant, result.amount) == (shop, amount)
+
+
+@pytest.mark.parametrize("chunk", ["R\n", "REF\nUNX\n", "628"])
+def test_split_status_and_number_scan_is_fast(chunk):
+    text = (chunk * 10000)[:10000]
+    start = process_time()
+    read_receipt(text)
+    assert process_time() - start < 0.1
 
 
 @pytest.mark.parametrize("total, adjustment", [

@@ -131,6 +131,21 @@ def test_total_without_payment_proof_saves_nothing(db, headers):
     assert db.query(Expense).count() == 0
 
 
+@pytest.mark.parametrize("detail", [
+    "Total\n0812345678", "Total: 0812345678", "Total\n025000", "Total dibayar 628123456",
+    "Total 62812345", "Total\n628123456789", "Total +62 812 345 678", "Bayar\n0812-345-678",
+    "Total Rp25.000\nREF\nUND", "Total Rp25.000\n rEf \n\n uNd ",
+])
+def test_phone_amount_or_split_refund_opens_form(db, headers, detail):
+    text = f"Pembayaran QRIS Berhasil\nMerchant: Kedai Uji\n{detail}\n28 Des 2026"
+    response = send(headers, text=text)
+    assert response.status_code == 422
+    assert response.json() == {"error": {
+        "code": "amount_not_found", "message": "Nominal tidak terbaca. Isi sendiri, ya.",
+    }}
+    assert db.query(Expense).count() == 0
+
+
 def test_unclear_receipt_returns_422_even_when_amount_is_read(db, headers):
     response = send(
         headers,

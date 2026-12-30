@@ -3,6 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
+from itertools import pairwise
 
 
 @dataclass(frozen=True)
@@ -54,7 +55,7 @@ BLOCKED = rx(
     r"saldo berhasil ditambahkan|(?:tarik|penarikan) tunai|setor(?:an| tunai)|pencairan|gaji|"
     r"(?:dana|uang|transfer) masuk|diterima dari|menerima uang|"
     r"gagal|(?:di)?batal(?:kan)?|menunggu|menanti|pending|failed|unsuccessful|(?:di|ter)tunda|ditangguhkan|"
-    r"dalam (?:proses|verifikasi)|(?<!tanggal )k[ea]daluw?arsa|expired|cancell?ed|ditolak|declined|denied|"
+    r"dalam (?:proses|verifikasi)|(?<!tanggal )k[ea]daluw?arsa|expired|cancell?ed|^cancel$|ditolak|declined|denied|"
     r"(?<!berhasil )diproses|unpaid|belum|tidak|not|false|time ?out|perlu (?:dibayar|pembayaran)|deferred|"
     r"masih (?:berjalan|terbuka)|rejected|(?:silakan|harap) bayar|(?:lakukan|selesaikan|ulangi) pembayaran|"
     r"bayar sebelum|jika pembayaran berhasil)\b")
@@ -134,7 +135,10 @@ AMOUNTS = {"total", "paid", "payment", "plain", "count", "nominal", "subtotal", 
 
 def parse_amount(value):
     match = MONEY.fullmatch(value)
-    if not match or (match[4] and not CURRENCY.match(value)):
+    if not match:
+        return None
+    # A bare number can be a phone number even when paired with a total label.
+    if match[3] and not CURRENCY.match(value) and (match[4] or re.match(r"0\d|628\d{5}", match[3])):
         return None
     digits = (match[1] or match[2] or match[3]).replace(".", "").replace(",", "").lstrip("0")
     if len(digits) <= 10 and int(digits or 0) <= 1_000_000_000:
@@ -446,7 +450,13 @@ def _read_receipt(cleaned: str) -> Receipt:
     name, shop_clear = read_shop(rows)
     day, date_clear = read_date(rows)
     status = " ".join(line for line in lines if not ADVICE.fullmatch(line))
-    amount, paid = (None, False) if BLOCKED.search(status) else read_payment(rows)
+    # OCR can turn REF/UND into a reference. Require a whole word spanning both rows.
+    fragments = (line.replace(" ", "") for line in lines)
+    blocked = BLOCKED.search(status) or any(
+        BLOCKED.fullmatch(first + second) and not BLOCKED.fullmatch(first) and not BLOCKED.fullmatch(second)
+        for first, second in pairwise(fragments)
+    )
+    amount, paid = (None, False) if blocked else read_payment(rows)
     clear = bool(paid and shop_clear and date_clear and has_purchase(rows, lines, name)
                  and all(known_detail(kind, value) for kind, value in rows))
     return Receipt(amount, name[:100].rstrip() if name else None, day, clear)

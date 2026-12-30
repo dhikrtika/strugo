@@ -31,7 +31,7 @@ def verify_google_token(token: str) -> str:
         key_id = jwt.decode_header(token).get("kid")
         request = partial(certificates.get, key_id=key_id)
         claims = id_token.verify_oauth2_token(
-            token, request, audience=settings.google_client_id
+            token, request, audience=settings.google_client_id, clock_skew_in_seconds=10
         )
     # google-auth wraps malformed tokens but lets certificate decoding errors through.
     except (TransportError, JSONDecodeError, UnicodeDecodeError):
@@ -39,6 +39,7 @@ def verify_google_token(token: str) -> str:
     except (GoogleAuthError, ValueError, KeyError, TypeError):
         raise HTTPException(401, "google_login_failed") from None
 
+    # Google's clock tolerance also covers exp. Only allow it for iat.
     if claims["exp"] <= utc_now().timestamp():
         raise HTTPException(401, "google_login_failed")
     sub = claims.get("sub")

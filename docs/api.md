@@ -48,7 +48,7 @@ Server perlu memakai mode ketat (strict) untuk `amount`. Tanpa itu, Pydantic men
 `POST /v1/receipts` dan `POST /v1/expenses` memakai `request_id`.
 
 - App membuat UUID baru saat mulai menyimpan, lalu memakai UUID yang sama setiap kali mencoba lagi.
-- Jika `request_id` sudah pernah berhasil untuk pengguna itu, server membalas 201 dengan pengeluaran yang dulu disimpan. Tidak ada data baru, walau isi kirimannya berbeda.
+- Jika `request_id` sudah pernah berhasil untuk pengguna itu, server membalas 201 dengan data pengeluaran yang tersimpan saat ini, termasuk perubahan lewat `PATCH`. Tidak ada data baru, walau isi kirimannya berbeda.
 - Kiriman yang gagal (misalnya 409 atau 422) tidak menyimpan apa pun, jadi UUID-nya boleh dipakai lagi.
 - Pasangan pengguna dan `request_id` harus unik di database, supaya dua kiriman bersamaan tetap aman. Jika kiriman kedua ditolak database karena aturan unik ini, server membalas 201 dengan pengeluaran yang sudah tersimpan, bukan 500.
 - App menampilkan data dari balasan, bukan dari form.
@@ -165,7 +165,7 @@ Balasan 201, pengeluaran sudah tersimpan:
 
 Urutan kerja server setelah login dan isian diperiksa:
 
-1. Jika `request_id` sudah pernah berhasil, balas dengan pengeluaran yang dulu.
+1. Jika `request_id` sudah pernah berhasil, balas dengan data pengeluaran yang tersimpan saat ini.
 2. Ambil nominal, merchant, dan tanggal, lalu buang teksnya. Biaya admin dan nomor referensi bukan nominal.
 3. Jika struk tidak jelas atau tanggalnya dua hari atau lebih setelah `today`, server membalas 422 `amount_not_found` tanpa menyimpan apa pun. Hal yang sama berlaku jika nominal tidak terbaca atau di luar rentang 1 sampai 1000000000.
 4. Jika merchant tidak terbaca, isi `null`. Jika lebih dari 100 karakter, potong. Jika tanggal tidak terbaca, pakai `today`.
@@ -303,7 +303,7 @@ App membuat `request_id` saat membuat setiap catatan di HP. Catatan yang belum p
 
 Setelah login berhasil, app mengenali akun dari `sub` di token ID Google yang dipakai saat login itu. App menyimpan `sub` hanya di HP. Sebelum mengirim, app mencatat akun tujuan di HP untuk tiap catatan. App mengirim catatan lewat `POST /v1/expenses` dengan `request_id` semula. Di akun, `source` menjadi `"manual"`.
 
-Saat mengirim, app mengunci catatan di HP agar tidak bisa diedit atau dihapus. Jika catatan sudah tersimpan, server membalas kiriman ulang dengan data yang pertama disimpan. Jadi, perubahan di HP bisa hilang.
+Saat mengirim, app mengunci catatan di HP agar tidak bisa diedit atau dihapus. Jika catatan sudah tersimpan, server membalas kiriman ulang dengan data yang tersimpan saat ini, termasuk perubahan lewat `PATCH`. Jadi, perubahan di HP bisa hilang.
 
 - Setelah menerima 201, app menghapus catatan dari HP. Pengguna lalu bisa mengedit atau menghapusnya lewat akun.
 - Jika balasannya 422, server tidak menyimpan apa pun dari kiriman itu. App membuka kunci catatan dan tetap menyimpannya di HP. Pengguna bisa memperbaikinya sebelum app mengirim ulang dengan `request_id` yang sama.

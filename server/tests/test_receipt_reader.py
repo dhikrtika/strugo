@@ -1255,3 +1255,15 @@ def test_controls_around_columns_preserve_receipt():
     expected = read_receipt("WARUNG UJI\nBerhasil\nTotal Rp25.000")
     assert expected.is_clear and expected.amount == 25000
     assert read_receipt("\tWARUNG \tUJI\x00\r\n\x80Berhasil\udfff\r\n\tTotal\tRp25.000\x07") == expected
+
+
+@pytest.mark.parametrize("text", [
+    "QRIS BERHASIL\nWARUNG BU SARI\nRef\x00erensi\nNominal\nSaldo\n10000\nRp25.000\nRp10.000",
+    "QRIS BERHASIL\nWARUNG BU SARI\nRef\x00erensi\n28-Des-26\nTotal Rp25.000",
+], ids=["different_amount", "different_date"])
+def test_controls_with_different_readings_are_not_clear(text):
+    spaced = read_receipt(text.replace("\x00", " "))
+    joined = read_receipt(text.replace("\x00", ""))
+    assert spaced.is_clear and joined.is_clear
+    assert (spaced.amount, spaced.spent_on) != (joined.amount, joined.spent_on)
+    assert read_receipt(text).is_clear is False

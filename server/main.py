@@ -2,6 +2,7 @@ import json
 import logging
 from collections import OrderedDict, deque
 from datetime import date
+from ipaddress import IPv6Address, ip_address
 from math import ceil
 from threading import Lock
 from time import monotonic
@@ -124,6 +125,20 @@ async def read_limited_body(request: Request, call_next):
 app.add_middleware(RequestBodyLimitMiddleware, max_body_size=128 * 1024)
 
 
+def rate_limit_key(ip: str | None) -> str | None:
+    if not ip:
+        return None
+    try:
+        address = ip_address(ip)
+    except ValueError:
+        return ip
+    if isinstance(address, IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return f"{IPv6Address(int(address) >> 64 << 64)}/64"
+    return str(address)
+
+
 class ReadLimit:
     def __init__(self, clock=monotonic, max_clients=10000):
         self.clock = clock
@@ -132,24 +147,25 @@ class ReadLimit:
         self.lock = Lock()
 
     def retry_after(self, ip):
+        key = rate_limit_key(ip)
         with self.lock:
             now = self.clock()
-            # Ordered by last accepted request. Never evict a live IP to make room.
+            # Ordered by last accepted request. Never evict a live client to make room.
             while self.clients:
                 oldest = next(iter(self.clients.values()))[-1]
                 if oldest > now - 60:
-                    if ip not in self.clients and len(self.clients) >= self.max_clients:
+                    if key not in self.clients and len(self.clients) >= self.max_clients:
                         return max(1, ceil(oldest + 60 - now))
                     break
                 self.clients.popitem(last=False)
 
-            times = self.clients.setdefault(ip, deque())
+            times = self.clients.setdefault(key, deque())
             while times and times[0] <= now - 60:
                 times.popleft()
             if len(times) >= 60:
                 return max(1, ceil(times[0] + 60 - now))
             times.append(now)
-            self.clients.move_to_end(ip)
+            self.clients.move_to_end(key)
             return 0
 
 

@@ -195,3 +195,106 @@ def test_parallel_requests_and_bounded_memory():
     assert limit.retry_after("192.0.2.2") == 0
     now = 60
     assert limit.retry_after("192.0.2.3") == 0
+
+
+@pytest.mark.parametrize("text, amount, shop, day", [
+    # Finding 1: conflicting amounts in unrecognized rows
+    (PAID + "Total Rp25.000\nDibayarkan: 20.000 (QRIS)", None, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nTagihan akhir 20.000,-", None, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nDibayarkan: 20000 (QRIS)", None, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nTagihan akhir (15.000)", None, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nBayar 15000 rupiah", None, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nBiaya tambahan 2.500,-", None, "Kedai Biru", None),
+    # Finding 2: bare phone or reference number as amount
+    ("Pembayaran QRIS Berhasil\nTotal\n0812345678\nCatatan", None, None, None),
+    ("Pembayaran QRIS Berhasil\nKedai 99\nTotal\n0215551234\nCatatan", None, "Kedai 99", None),
+    ("Pembayaran QRIS Berhasil\nKedai 99\nTotal\n0000123456\nCatatan", None, "Kedai 99", None),
+    ("Pembayaran QRIS Berhasil\nKedai 99\nTotal\n99887766\nCatatan", None, "Kedai 99", None),
+    ("Pembayaran QRIS Berhasil\nKedai 99\nTotal 0812345678\nBaris asing", None, "Kedai 99", None),
+    # Finding 3: status or refund words, including OCR spacing
+    (PAID + "Total Rp25.000\nStatus: Refunded", None, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nStatus: Reversed", None, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nR E F U N D", None, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nG A G A L", None, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nB A T A L", None, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nP E N D I N G", None, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nR.E.F.U.N.D", None, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nStatus: Chargeback", None, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nStatus: Voided", None, "Kedai Biru", None),
+    # Finding 4: date under or next to uncertain or unknown heading
+    (PAID + "Total Rp25.000\nTanggal jatuh tempo tagihan\n25 Des 2026", 25000, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nTanggal lahir pelanggan\n25 Des 2026", 25000, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nBatas pemakaian voucher\n25 Des 2026", 25000, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nDue date\n25 Des 2026", 25000, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nTanggal jatuh tempo: 25 Des 2026", 25000, "Kedai Biru", None),
+    (PAID + "Total Rp25.000\nCatatan: jatuh tempo\n25 Des 2026", 25000, "Kedai Biru", None),
+    # Finding 5: status or unavailability text as merchant
+    ("Pembayaran QRIS Berhasil\nMerchant\nGAGAL\nTotal Rp25.000", None, None, None),
+    ("Pembayaran QRIS Berhasil\nMerchant: Tidak tersedia\nTotal Rp25.000", None, None, None),
+    ("Pembayaran QRIS Berhasil\nMerchant\nG A G A L\nTotal Rp25.000\nBaris asing", None, None, None),
+    ("Pembayaran QRIS Berhasil\nMerchant: Not available\nTotal Rp25.000", None, None, None),
+    ("Pembayaran QRIS Berhasil\nMerchant\nPending\nTotal Rp25.000", None, None, None),
+    ("Pembayaran QRIS Berhasil\nMerchant: Unknown\nTotal Rp25.000\nBaris asing", 25000, None, None),
+    ("Pembayaran QRIS Berhasil\nMerchant: Kosong\nTotal Rp25.000\nBaris asing", 25000, None, None),
+    ("Pembayaran QRIS Berhasil\nMerchant: Refunded\nTotal Rp25.000\nBaris asing", None, None, None),
+    # F2: useful unclear receipts still fill reliable parts
+    (PAID + "Total Rp25.000\nSaldo Rp150.000\nCashback Rp2.000\nCatatan: meja 5", 25000, "Kedai Biru", None),
+    ("Pembayaran QRIS Berhasil\nKedai 99\nTotal Rp812.345.678\nBaris asing", 812345678, "Kedai 99", None),
+    ("Pembayaran QRIS Berhasil\nKedai 99\nTotal 25.000\nBaris asing", 25000, "Kedai 99", None),
+    ("Pembayaran QRIS Berhasil\nKedai 99\nTotal 25000\nBaris asing", 25000, "Kedai 99", None),
+    (PAID + "Total Rp25.000\nBaris asing\nJika pembayaran gagal, hubungi kami", 25000, "Kedai Biru", None),
+    ("Pembayaran QRIS Berhasil\nKedai 99\nTanggal transaksi: 27 Des 2026\nTotal Rp25.000\nCatatan: bungkus",
+     25000, "Kedai 99", "2026-12-27"),
+    ("Pembayaran QRIS Berhasil\nKedai 99\nCatatan: bungkus\nTanggal transaksi: 27 Des 2026\nTotal Rp25.000",
+     25000, "Kedai 99", "2026-12-27"),
+    ("Pembayaran QRIS Berhasil\nMerchant: Kedai 99\nTotal Rp25.000\nBaris asing", 25000, "Kedai 99", None),
+])
+def test_unclear_review_rules(client, text, amount, shop, day):
+    response = client.post(PATH, json={**BODY, "text": text})
+    assert response.status_code == 200
+    assert response.json() == {
+        "is_clear": False, "amount": amount, "merchant": shop, "spent_on": day,
+    }
+
+
+def test_ipv6_slash64_and_ipv4_mapped_limits(monkeypatch):
+    now = 0
+    limit = main.ReadLimit(clock=lambda: now, max_clients=3)
+    for i in range(1, 61):
+        assert limit.retry_after(f"2001:db8:1:2::{i:x}") == 0
+    assert len(limit.clients) == 1
+    assert limit.retry_after("2001:db8:1:2::3d") == 60
+    assert limit.retry_after("2001:db8:1:2:ffff:ffff:ffff:ffff") == 60
+    assert limit.retry_after("2001:db8:1:3::1") == 0
+    assert limit.retry_after("192.0.2.10") == 0
+    for i in range(59):
+        host = "::ffff:192.0.2.10" if i % 2 == 0 else "::ffff:c000:020a"
+        assert limit.retry_after(host) == 0
+    assert len(limit.clients) == 3
+    assert limit.retry_after("192.0.2.10") == 60
+    assert limit.retry_after("::ffff:192.0.2.10") == 60
+    # Table is full with 3 distinct keys; a 4th unrelated IP waits and does not evict live keys.
+    assert limit.retry_after("198.51.100.1") == 60
+    assert limit.retry_after("2001:db8:1:3::2") == 0
+    now = 60
+    assert limit.retry_after("2001:db8:1:2::abcd") == 0
+    assert main.rate_limit_key("fe80::1%en0") == main.rate_limit_key("fe80::2%en1") == "fe80::/64"
+    assert main.rate_limit_key(None) is None
+    assert main.rate_limit_key("testclient") == "testclient"
+
+    # HTTP-level check through the middleware
+    http_now = 0
+    monkeypatch.setattr(main, "read_limit", main.ReadLimit(clock=lambda: http_now))
+    v6_a = TestClient(main.app, client=("2001:db8:abcd:1::1", 5000))
+    v6_b = TestClient(main.app, client=("2001:db8:abcd:1:9999::2", 5000))
+    for _ in range(60):
+        assert v6_a.post(PATH, json=BODY).status_code == 200
+    blocked = v6_b.post(PATH, json=BODY)
+    assert blocked.status_code == 429
+    assert blocked.headers["Retry-After"] == "60"
+
+    v4 = TestClient(main.app, client=("192.0.2.42", 5000))
+    v4_mapped = TestClient(main.app, client=("::ffff:192.0.2.42", 5000))
+    for _ in range(60):
+        assert v4_mapped.post(PATH, json=BODY).status_code == 200
+    assert v4.post(PATH, json=BODY).status_code == 429

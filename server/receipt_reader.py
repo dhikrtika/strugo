@@ -426,6 +426,32 @@ def read_payment(rows):
 
 
 CONTROLS = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
+OCR_SPACED = re.compile(r"\b(?:[a-zA-Z][ .-]+){2,}[a-zA-Z]\b")
+DATE_NUM = re.compile(r"\b(?:\d{1,2}[./•-]\d{1,2}[./•-]\d{2,4}|(?:19|20)\d{2}[./-]\d{1,2}[./-]\d{1,2})\b")
+REVIEW_MONEY = rx(
+    r"(?:rp\.?|idr|rupiah)(?![a-z])|"
+    r"(?<!\d)\d{1,3}(?:[.,]\d{3})+(?!\d)|"
+    r"(?<![\d/.])\d{3,}(?![\d/.])|"
+    r"(?<!\d)\d+(?:[.,]00|,-)(?!\d)")
+BARE_ID = rx(rf"(?:0\d+|\d{{7,}})(?: *{EMOJI}+)?")
+REVIEW_STATUS = rx(
+    r"\b(?:refund(?:ed|ing|s)?|revers(?:al|ed|e|ing)|chargeback|void(?:ed|ing)?|retur(?:ned)?|"
+    r"pengembalian|dikembalikan|kembali dana|pembatalan|koreksi kredit|"
+    r"gagal|(?:di)?batal(?:kan)?|menunggu|menanti|pending|fail(?:ed|ure|ing)?|unsuccessful|"
+    r"(?:di|ter)tunda|ditangguhkan|dalam (?:proses|verifikasi)|processing|in progress|"
+    r"(?<!tanggal )k[ea]daluw?arsa|expired|cancell?(?:ed|ing)?|ditolak|declin(?:ed|ing)|denied|"
+    r"reject(?:ed|ing)?|unpaid|belum (?:dibayar|lunas|bayar)|time ?out|deferred|aborted|"
+    r"incomplete|on hold|disputed|overdue|error)\b")
+UNAVAILABLE = rx(
+    r"(?:(?:data|info(?:rmasi)?|merchant|toko) )?"
+    r"(?:(?:tidak|tak|belum) (?:tersedia|ada|diketahui|dikenal|ditemukan)|"
+    r"tiada|kosong|tanpa nama|anonim|anonymous|"
+    r"(?:not |un)available|not found|unknown|none|null|nil|n\.?a\.?|"
+    r"empty|blank|missing|unlisted|unnamed|unspecified|no (?:data|name|merchant)|tbd)")
+
+
+def collapse_ocr_spacing(text: str) -> str:
+    return OCR_SPACED.sub(lambda match: re.sub(r"[ .-]+", "", match.group(0)), text)
 
 
 def read_receipt(text: str, *, for_review=False) -> Receipt:
@@ -456,21 +482,33 @@ def _read_receipt(cleaned: str, for_review: bool) -> Receipt:
     clear = bool(paid and shop_clear and date_clear and has_purchase(rows, lines, name)
                  and all(known_detail(kind, value) for kind, value in rows))
     if for_review and not clear:
-        # The reader can identify a printed value even when the evidence conflicts.
-        if not paid:
+        # Keep a field only when nothing on the receipt speaks against it.
+        unrecognized = [
+            (index, kind, value) for index, (kind, value) in enumerate(rows)
+            if not (known_detail(kind, value) and (kind not in ("merchant", "recipient") or shop_clear))
+        ]
+        collapsed_status = collapse_ocr_spacing(status)
+        if (
+            not paid
+            or BLOCKED.search(collapsed_status)
+            or REVIEW_STATUS.search(collapsed_status)
+            or any(kind in AMOUNTS and BARE_ID.fullmatch(value) for kind, value in rows)
+            or any(REVIEW_MONEY.search(DATE.sub(" ", DATE_NUM.sub(" ", value))) for _, _, value in unrecognized)
+        ):
             amount = None
-        if not shop_clear or (name and not SHOP.search(name) and any(k == "recipient" for k, _ in rows)):
-            name = None
-        if not date_clear:
-            day = None
-        for index, (kind, value) in enumerate(rows):
-            if known_detail(kind, value) and (kind not in ("merchant", "recipient") or shop_clear):
-                continue
-            # Unrecognized details may hide another price or label the next date.
-            if CURRENCY.search(value) or BAD_NUM.search(value):
-                amount = None
-            if DATE_HINT.search(value) or (
-                kind == "unknown" and index + 1 < len(rows) and rows[index + 1][0] == "date"
+        if name:
+            collapsed_name = collapse_ocr_spacing(name).strip(" .-()[]")
+            if (
+                not shop_clear
+                or (not SHOP.search(name) and any(k == "recipient" for k, _ in rows))
+                or REVIEW_STATUS.fullmatch(collapsed_name)
+                or UNAVAILABLE.fullmatch(collapsed_name)
             ):
-                day = None
+                name = None
+        if not date_clear or any(
+            DATE_HINT.search(value)
+            or (kind not in ("merchant", "recipient") and index + 1 < len(rows) and rows[index + 1][0] == "date")
+            for index, kind, value in unrecognized
+        ):
+            day = None
     return Receipt(amount, name[:100].rstrip() if name else None, day, clear)

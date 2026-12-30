@@ -10,7 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.auth import jwt
 from google.auth.exceptions import GoogleAuthError, TransportError
 from google.oauth2 import id_token
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -68,7 +68,20 @@ def hash_token(token: str) -> str:
 
 def create_session(db: Session, user: User):
     token = secrets.token_urlsafe(32)
-    expires_at = utc_now() + timedelta(days=30)
+    now = utc_now()
+    expired_ids = (
+        select(LoginSession.id)
+        .where(LoginSession.expires_at <= now)
+        .order_by(LoginSession.expires_at)
+        .limit(100)
+        .with_for_update(skip_locked=True)
+    )
+    db.execute(
+        delete(LoginSession)
+        .where(LoginSession.id.in_(expired_ids))
+        .execution_options(synchronize_session=False)
+    )
+    expires_at = now + timedelta(days=30)
     db.add(
         LoginSession(user_id=user.id, token_hash=hash_token(token), expires_at=expires_at)
     )

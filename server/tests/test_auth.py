@@ -5,8 +5,10 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from threading import Barrier, Event
+from time import perf_counter
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 import anyio
 import pytest
@@ -19,14 +21,14 @@ from google.auth import crypt, jwt
 from google.auth.exceptions import TransportError
 from google.auth.transport.requests import Request
 from pydantic import ValidationError
-from sqlalchemy import event
+from sqlalchemy import event, insert
 
 import auth
 from config import Settings, settings
 from database import engine
 from google_certs import GoogleCertificates
 from main import app
-from models import LoginSession, User, utc_now
+from models import Budget, Expense, LoginSession, User, utc_now
 
 client = TestClient(app)
 
@@ -218,6 +220,140 @@ def test_login_saves_only_hash_and_expires_in_30_days(db, google_token):
     assert session.user_id == user.id
     assert session.token_hash == sha256(body["token"].encode()).hexdigest()
     assert database_time(session.expires_at) == expires
+
+
+def test_login_cleans_up_across_users(db, google_token, monkeypatch):
+    now = utc_now()
+    monkeypatch.setattr(auth, "utc_now", lambda: now)
+    first, other = User(google_sub="user-a"), User(google_sub="user-b")
+    db.add_all([first, other])
+    db.flush()
+    for user, key, seconds in [
+        (first, "expired", -1),
+        (other, "boundary", 0),
+        (first, "soon", 1),
+        (first, "later", 600),
+        (other, "valid", 60),
+    ]:
+        db.add(LoginSession(
+            user_id=user.id, token_hash=key, expires_at=now + timedelta(seconds=seconds)
+        ))
+    db.add(Budget(user_id=other.id, month="2026-12", amount=1500000))
+    db.add(Expense(
+        user_id=other.id, request_id=uuid4(), amount=12000,
+        spent_on=now.date(), source="manual",
+    ))
+    db.commit()
+
+    response = login(google_token())
+    assert response.status_code == 200
+    assert {row.token_hash for row in db.query(LoginSession)} == {
+        "soon", "later", "valid", auth.hash_token(response.json()["token"]),
+    }
+    assert {user.google_sub for user in db.query(User)} == {"user-a", "user-b"}
+    assert db.query(Budget).one().amount == 1500000
+    assert db.query(Expense).one().amount == 12000
+
+
+def seed_expired_sessions(db, count):
+    user = User(google_sub="user-a")
+    db.add(user)
+    db.flush()
+    expired = utc_now() - timedelta(days=1)
+    db.execute(
+        insert(LoginSession),
+        [
+            {"user_id": user.id, "token_hash": str(i), "expires_at": expired}
+            for i in range(count)
+        ],
+    )
+    db.commit()
+
+
+def test_login_clears_expired_sessions_in_batches(db, google_token):
+    seed_expired_sessions(db, 101)
+    # The first row expired last, so it must survive the first batch.
+    db.query(LoginSession).filter_by(token_hash="0").one().expires_at = (
+        utc_now() - timedelta(hours=1)
+    )
+    db.commit()
+    token = google_token()
+    expired = db.query(LoginSession).filter(LoginSession.expires_at <= utc_now())
+    for remaining in (1, 0):
+        assert login(token).status_code == 200
+        assert expired.count() == remaining
+        if remaining:
+            assert expired.one().token_hash == "0"
+
+
+def test_login_cleanup_uses_expiry_index(db, google_token):
+    plan = []
+
+    def explain_cleanup(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("DELETE FROM login_sessions"):
+            rows = cursor.connection.execute("EXPLAIN QUERY PLAN " + statement, parameters)
+            plan.extend(row[3] for row in rows)
+
+    event.listen(engine, "before_cursor_execute", explain_cleanup)
+    try:
+        assert login(google_token()).status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", explain_cleanup)
+
+    assert any(
+        "SEARCH login_sessions" in step and "ix_login_sessions_expires_at" in step
+        for step in plan
+    ), plan
+    assert not any("SCAN login_sessions" in step or "TEMP B-TREE" in step for step in plan)
+
+
+def test_login_with_10000_expired_sessions(db, google_token):
+    seed_expired_sessions(db, 10000)
+    token = google_token()
+    start = perf_counter()
+    response = login(token)
+    assert perf_counter() - start < 0.2
+    assert response.status_code == 200
+    assert db.query(LoginSession).count() == 9901
+
+
+def test_failed_login_keeps_expired_sessions(db, google_token):
+    seed_expired_sessions(db, 1)
+    assert_login_failed(login("invalid"))
+    expired = db.query(LoginSession).one()
+    assert expired.token_hash == "0"
+
+    # Force the new session insert to violate the unique token constraint.
+    taken = auth.hash_token("taken")
+    db.add(LoginSession(
+        user_id=expired.user_id, token_hash=taken, expires_at=utc_now() + timedelta(days=1)
+    ))
+    db.commit()
+    with patch("auth.secrets.token_urlsafe", return_value="taken"):
+        assert login(google_token(sub="new-user")).status_code == 500
+    assert {row.token_hash for row in db.query(LoginSession)} == {"0", taken}
+    assert db.query(User).one().google_sub == "user-a"
+
+
+def test_concurrent_logins_clean_up_the_same_expired_sessions(db, google_token):
+    seed_expired_sessions(db, 2)
+    ready = Barrier(2, timeout=5)
+
+    def create_together(db, user):
+        ready.wait()
+        return auth.create_session(db, user)
+
+    token = google_token()
+    with (
+        patch("main.create_session", create_together),
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        first, second = pool.map(login, [token, token])
+    assert first.status_code == second.status_code == 200
+    assert first.json()["token"] != second.json()["token"]
+    assert {row.token_hash for row in db.query(LoginSession)} == {
+        auth.hash_token(first.json()["token"]), auth.hash_token(second.json()["token"]),
+    }
 
 
 def test_only_sub_identifies_users(db, google_token):

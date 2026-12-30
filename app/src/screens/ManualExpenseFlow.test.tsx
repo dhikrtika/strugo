@@ -3095,4 +3095,148 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
 
     await app.unmount();
   });
+
+  it('preserves a manually typed date equal to today across midnight timer rollover while updating the Hari ini chip', async () => {
+    jest.useFakeTimers({
+      doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+    });
+    jest.setSystemTime(new Date(2026, 11, 29, 23, 59, 50));
+
+    const app = await render(<StrugoApp authToken={FAKE_TOKEN_A} />);
+
+    await openManualForm();
+    expect(screen.getByTestId('manual-date-input').props.value).toBe(
+      '2026-12-29'
+    );
+
+    await fireEvent.changeText(
+      screen.getByTestId('manual-date-input'),
+      '2026-12-29'
+    );
+
+    // Advance past local midnight via the rollover timer to 2026-12-30 00:00:05.
+    await act(async () => {
+      jest.advanceTimersByTime(15_000);
+    });
+
+    expect(screen.getByTestId('manual-date-input').props.value).toBe(
+      '2026-12-29'
+    );
+    expect(screen.getByTestId('manual-date-helper')).toHaveTextContent(
+      '29 Des 2026'
+    );
+    expect(
+      screen.getByTestId('manual-date-chip-today').props.accessibilityState
+        .selected
+    ).toBe(false);
+    expect(
+      screen.getByTestId('manual-date-chip-yesterday').props.accessibilityState
+        .selected
+    ).toBe(true);
+
+    // Tapping "Hari ini" after midnight switches to the new current day.
+    await fireEvent.press(screen.getByTestId('manual-date-chip-today'));
+    expect(screen.getByTestId('manual-date-input').props.value).toBe(
+      '2026-12-30'
+    );
+    expect(screen.getByTestId('manual-date-helper')).toHaveTextContent(
+      '30 Des 2026'
+    );
+
+    await app.unmount();
+  });
+
+  it('preserves a date manually edited to another day and typed back to today when returning to foreground past midnight', async () => {
+    jest.useFakeTimers({
+      doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+    });
+    jest.setSystemTime(new Date(2026, 11, 29, 23, 59, 50));
+
+    let appStateListener: ((state: AppStateStatus) => void) | null = null;
+    jest
+      .spyOn(AppState, 'addEventListener')
+      .mockImplementation((_type, listener) => {
+        appStateListener = listener;
+        return { remove: jest.fn() };
+      });
+
+    const app = await render(<StrugoApp authToken={FAKE_TOKEN_A} />);
+
+    await openManualForm();
+    expect(screen.getByTestId('manual-date-input').props.value).toBe(
+      '2026-12-29'
+    );
+
+    await fireEvent.changeText(
+      screen.getByTestId('manual-date-input'),
+      '2026-12-28'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-date-input'),
+      '2026-12-29'
+    );
+
+    // Simulate returning to foreground after midnight without firing the timer.
+    await act(async () => {
+      jest.setSystemTime(new Date(2026, 11, 30, 0, 5, 0));
+      appStateListener?.('active');
+    });
+
+    expect(screen.getByTestId('manual-date-input').props.value).toBe(
+      '2026-12-29'
+    );
+    expect(screen.getByTestId('manual-date-helper')).toHaveTextContent(
+      '29 Des 2026'
+    );
+    expect(
+      screen.getByTestId('manual-date-chip-today').props.accessibilityState
+        .selected
+    ).toBe(false);
+
+    await fireEvent.press(screen.getByTestId('manual-date-chip-today'));
+    expect(screen.getByTestId('manual-date-input').props.value).toBe(
+      '2026-12-30'
+    );
+    expect(screen.getByTestId('manual-date-helper')).toHaveTextContent(
+      '30 Des 2026'
+    );
+
+    await app.unmount();
+  });
+
+  it('rolls over an untouched default date automatically past midnight while keeping the form clean', async () => {
+    jest.useFakeTimers({
+      doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+    });
+    jest.setSystemTime(new Date(2026, 11, 29, 23, 59, 50));
+
+    const app = await render(<StrugoApp authToken={FAKE_TOKEN_A} />);
+
+    await openManualForm();
+    expect(screen.getByTestId('manual-date-input').props.value).toBe(
+      '2026-12-29'
+    );
+
+    await act(async () => {
+      jest.advanceTimersByTime(15_000);
+    });
+
+    expect(screen.getByTestId('manual-date-input').props.value).toBe(
+      '2026-12-30'
+    );
+    expect(screen.getByTestId('manual-date-helper')).toHaveTextContent(
+      '30 Des 2026'
+    );
+    expect(
+      screen.getByTestId('manual-date-chip-today').props.accessibilityState
+        .selected
+    ).toBe(true);
+
+    // Untouched form stays clean after midnight rollover (no discard prompt).
+    await fireEvent.press(screen.getByTestId('manual-expense-back-button'));
+    expect(screen.queryByTestId('manual-discard-confirm-sheet')).toBeNull();
+    expect(screen.getByTestId('home-screen')).toBeTruthy();
+
+    await app.unmount();
+  });
 });

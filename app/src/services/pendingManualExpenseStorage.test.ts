@@ -54,15 +54,16 @@ function createMemoryStore(
 }
 
 describe('pendingManualExpenseStorage', () => {
-  it('derives deterministic non-reversible account keys without storing raw tokens in secure storage', async () => {
+  it('derives deterministic non-reversible account keys asynchronously without storing raw tokens in secure storage', async () => {
     const store = createMemoryStore();
     const storage = createPendingManualExpenseStorage(store);
-    const keyA = derivePendingExpenseAccountKey(SAMPLE_TOKEN_A);
-    const keyB = derivePendingExpenseAccountKey(SAMPLE_TOKEN_B);
+    const keyA = await derivePendingExpenseAccountKey(SAMPLE_TOKEN_A);
+    const keyB = await derivePendingExpenseAccountKey(SAMPLE_TOKEN_B);
 
-    expect(keyA).toBe(derivePendingExpenseAccountKey(SAMPLE_TOKEN_A));
+    expect(keyA).toBe(await derivePendingExpenseAccountKey(SAMPLE_TOKEN_A));
     expect(keyA).not.toBe(keyB);
     expect(keyA).not.toContain(SAMPLE_TOKEN_A);
+    expect(keyA).toMatch(/^acct:[0-9a-f]{64}$/);
 
     await storage.save(keyA, SAMPLE_PAYLOAD);
 
@@ -72,35 +73,87 @@ describe('pendingManualExpenseStorage', () => {
       { keychainAccessible: 5 }
     );
     expect(store.readRaw()).not.toContain(SAMPLE_TOKEN_A);
-    expect(await storage.load(keyA)).toEqual(SAMPLE_PAYLOAD);
+    expect(await storage.load(keyA)).toEqual({
+      ok: true,
+      payload: SAMPLE_PAYLOAD,
+    });
   });
 
-  it('discards mismatched-account and malformed persisted payloads cleanly', async () => {
+  it('does NOT clear secure storage when getItemAsync throws a transient read error', async () => {
     const store = createMemoryStore();
     const storage = createPendingManualExpenseStorage(store);
-    const keyA = derivePendingExpenseAccountKey(SAMPLE_TOKEN_A);
-    const keyB = derivePendingExpenseAccountKey(SAMPLE_TOKEN_B);
+    const keyA = await derivePendingExpenseAccountKey(SAMPLE_TOKEN_A);
 
     await storage.save(keyA, SAMPLE_PAYLOAD);
-    await expect(storage.load(keyB)).resolves.toBeNull();
+    store.setItemAsync.mockClear();
+    store.deleteItemAsync.mockClear();
+    store.getItemAsync.mockRejectedValueOnce(new Error('Keystore locked'));
+
+    const failedRead = await storage.load(keyA);
+    expect(failedRead.ok).toBe(false);
+    if (!failedRead.ok) {
+      expect(failedRead.message).toMatch(/Gagal membaca/i);
+    }
+    expect(store.deleteItemAsync).not.toHaveBeenCalled();
+    expect(store.setItemAsync).not.toHaveBeenCalled();
+
+    // Subsequent retry succeeds and recovers the preserved payload.
+    expect(await storage.load(keyA)).toEqual({
+      ok: true,
+      payload: SAMPLE_PAYLOAD,
+    });
+  });
+
+  it('discards mismatched-account and malformed persisted payloads cleanly when getItemAsync succeeds', async () => {
+    const store = createMemoryStore();
+    const storage = createPendingManualExpenseStorage(store);
+    const keyA = await derivePendingExpenseAccountKey(SAMPLE_TOKEN_A);
+    const keyB = await derivePendingExpenseAccountKey(SAMPLE_TOKEN_B);
+
+    await storage.save(keyA, SAMPLE_PAYLOAD);
+    await expect(storage.load(keyB)).resolves.toEqual({
+      ok: true,
+      payload: null,
+    });
     expect(store.deleteItemAsync).toHaveBeenCalledWith(
       PENDING_MANUAL_EXPENSE_STORAGE_KEY
     );
 
     const badPayloads = [
       '{broken-json',
-      JSON.stringify({ accountKey: keyA, payload: { ...SAMPLE_PAYLOAD, request_id: 'not-a-uuid' } }),
-      JSON.stringify({ accountKey: keyA, payload: { ...SAMPLE_PAYLOAD, amount: 0 } }),
-      JSON.stringify({ accountKey: keyA, payload: { ...SAMPLE_PAYLOAD, amount: 1_000_000_001 } }),
-      JSON.stringify({ accountKey: keyA, payload: { ...SAMPLE_PAYLOAD, merchant: '   ' } }),
-      JSON.stringify({ accountKey: keyA, payload: { ...SAMPLE_PAYLOAD, merchant: `${'A'.repeat(100)}🍜` } }),
-      JSON.stringify({ accountKey: keyA, payload: { ...SAMPLE_PAYLOAD, spent_on: '2026-02-31' } }),
+      JSON.stringify({
+        accountKey: keyA,
+        payload: { ...SAMPLE_PAYLOAD, request_id: 'not-a-uuid' },
+      }),
+      JSON.stringify({
+        accountKey: keyA,
+        payload: { ...SAMPLE_PAYLOAD, amount: 0 },
+      }),
+      JSON.stringify({
+        accountKey: keyA,
+        payload: { ...SAMPLE_PAYLOAD, amount: 1_000_000_001 },
+      }),
+      JSON.stringify({
+        accountKey: keyA,
+        payload: { ...SAMPLE_PAYLOAD, merchant: '   ' },
+      }),
+      JSON.stringify({
+        accountKey: keyA,
+        payload: { ...SAMPLE_PAYLOAD, merchant: `${'A'.repeat(100)}🍜` },
+      }),
+      JSON.stringify({
+        accountKey: keyA,
+        payload: { ...SAMPLE_PAYLOAD, spent_on: '2026-02-31' },
+      }),
     ];
 
     for (const badRaw of badPayloads) {
       const badStore = createMemoryStore(badRaw);
       const badStorage = createPendingManualExpenseStorage(badStore);
-      await expect(badStorage.load(keyA)).resolves.toBeNull();
+      await expect(badStorage.load(keyA)).resolves.toEqual({
+        ok: true,
+        payload: null,
+      });
       expect(badStore.deleteItemAsync).toHaveBeenCalledWith(
         PENDING_MANUAL_EXPENSE_STORAGE_KEY
       );
@@ -131,7 +184,7 @@ describe('pendingManualExpenseStorage', () => {
     };
 
     const storage = createPendingManualExpenseStorage(store);
-    const keyA = derivePendingExpenseAccountKey(SAMPLE_TOKEN_A);
+    const keyA = await derivePendingExpenseAccountKey(SAMPLE_TOKEN_A);
 
     const savePromise = storage.save(keyA, SAMPLE_PAYLOAD);
     const clearPromise = storage.clear();
@@ -142,6 +195,6 @@ describe('pendingManualExpenseStorage', () => {
 
     await savePromise;
     await expect(clearPromise).resolves.toBe(true);
-    await expect(loadPromise).resolves.toBeNull();
+    await expect(loadPromise).resolves.toEqual({ ok: true, payload: null });
   });
 });

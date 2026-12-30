@@ -1,11 +1,22 @@
+import { createRequestId } from '../utils/uuid';
+
 export interface ReceiptCacheStorage {
   readonly getCacheDirectoryUri: () => string | null;
   readonly deleteFile: (fileUri: string) => Promise<void> | void;
+  readonly moveFile?: (
+    sourceUri: string,
+    destinationUri: string
+  ) => Promise<void> | void;
 }
 
 export type CachedReceiptCleanup = (imageUri: string) => Promise<boolean>;
+export type CachedReceiptIsolator = (
+  imageUri: string,
+  uniqueId?: string
+) => Promise<string>;
 
 const ENCODED_TRAVERSAL_PATTERN = /%(?:00|2e|2f|5c)/i;
+const SAFE_EXTENSION_PATTERN = /(\.[a-z0-9]{1,8})$/i;
 const FORBIDDEN_EXTERNAL_PATH_PATTERNS = [
   /^\/storage\/emulated\//i,
   /^\/sdcard\//i,
@@ -133,6 +144,13 @@ export function isAppOwnedCacheFileUri(
   );
 }
 
+interface ExpoFileInstance {
+  readonly exists: boolean;
+  readonly delete: () => void;
+  readonly move?: (destination: ExpoFileInstance) => Promise<void> | void;
+  readonly copy?: (destination: ExpoFileInstance) => Promise<void> | void;
+}
+
 function createExpoFileSystemStorage(): ReceiptCacheStorage {
   return {
     getCacheDirectoryUri: () => {
@@ -152,7 +170,7 @@ function createExpoFileSystemStorage(): ReceiptCacheStorage {
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const fsModule = require('expo-file-system') as {
-          File?: new (uri: string) => { exists: boolean; delete: () => void };
+          File?: new (uri: string) => ExpoFileInstance;
         };
         if (!fsModule.File) {
           return;
@@ -173,10 +191,99 @@ function createExpoFileSystemStorage(): ReceiptCacheStorage {
         // Silently ignore filesystem errors and never log receipt file paths.
       }
     },
+    moveFile: async (sourceUri: string, destinationUri: string) => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const fsModule = require('expo-file-system') as {
+        File?: new (uri: string) => ExpoFileInstance;
+      };
+      if (!fsModule.File) {
+        throw new Error('File system module is unavailable.');
+      }
+
+      const encodedSource = encodeRawLocalPathToFileUri(sourceUri);
+      let sourceFile = new fsModule.File(encodedSource);
+      if (
+        !sourceFile.exists &&
+        sourceUri.startsWith('file://') &&
+        sourceUri !== encodedSource
+      ) {
+        sourceFile = new fsModule.File(sourceUri);
+      }
+
+      if (!sourceFile.exists) {
+        throw new Error('Source cached receipt image does not exist.');
+      }
+
+      const destinationFile = new fsModule.File(
+        encodeRawLocalPathToFileUri(destinationUri)
+      );
+
+      if (typeof sourceFile.move === 'function') {
+        await sourceFile.move(destinationFile);
+        return;
+      }
+
+      if (typeof sourceFile.copy === 'function') {
+        await sourceFile.copy(destinationFile);
+        sourceFile.delete();
+        return;
+      }
+
+      throw new Error('File move/copy is unavailable.');
+    },
   };
 }
 
 const defaultReceiptCacheStorage = createExpoFileSystemStorage();
+
+function extractSafeExtension(uri: string): string {
+  const lastSegment = uri.trim().split('/').pop() ?? '';
+  const match = SAFE_EXTENSION_PATTERN.exec(lastSegment);
+  return match ? match[1].toLowerCase() : '';
+}
+
+function sanitizeUniqueId(candidate: string): string {
+  const cleaned = candidate.replace(/[^a-zA-Z0-9_-]/g, '');
+  return cleaned.length > 0 ? cleaned : createRequestId();
+}
+
+/**
+ * Moves an app-owned cached copy of a queued shared receipt image to a unique
+ * filename inside the app cache directory so subsequent shares with the same
+ * original filename cannot overwrite or delete it.
+ * Refuses to touch any file outside the app cache directory and never logs paths.
+ */
+export async function isolateCachedReceiptImage(
+  imageUri: string,
+  uniqueId: string = createRequestId(),
+  storage: ReceiptCacheStorage = defaultReceiptCacheStorage
+): Promise<string> {
+  const trimmedUri = imageUri.trim();
+  const cacheDirectoryUri = storage.getCacheDirectoryUri();
+  if (
+    !cacheDirectoryUri ||
+    !storage.moveFile ||
+    !isAppOwnedCacheFileUri(trimmedUri, cacheDirectoryUri)
+  ) {
+    return trimmedUri;
+  }
+
+  const normalizedCacheDir = cacheDirectoryUri.trim().replace(/\/+$/, '');
+  const safeId = sanitizeUniqueId(uniqueId);
+  const safeExtension = extractSafeExtension(trimmedUri);
+  const destinationUri = `${normalizedCacheDir}/strugo-queued-${safeId}${safeExtension}`;
+
+  if (!isAppOwnedCacheFileUri(destinationUri, cacheDirectoryUri)) {
+    return trimmedUri;
+  }
+
+  try {
+    await storage.moveFile(trimmedUri, destinationUri);
+    return destinationUri;
+  } catch {
+    return trimmedUri;
+  }
+}
 
 /**
  * Deletes an app-owned cached copy of a shared receipt image.

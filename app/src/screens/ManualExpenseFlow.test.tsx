@@ -20,6 +20,7 @@ import {
 } from '../services/expenseApi';
 import {
   createPendingManualExpenseStorage,
+  type PendingManualExpenseLoadResult,
   type PendingManualExpenseStorage,
 } from '../services/pendingManualExpenseStorage';
 import {
@@ -804,6 +805,9 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
 
     // Reopening the manual form under Account B starts clean with empty fields.
     await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-amount-input')).toBeTruthy();
+    });
     expect(screen.getByTestId('manual-amount-input').props.value).toBe('');
     expect(screen.getByTestId('manual-merchant-input').props.value).toBe('');
   });
@@ -1834,7 +1838,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
 
   it('surfaces a clear retryable error and does not send POST /v1/expenses when secure storage fails to persist before sending', async () => {
     const failingStorage: PendingManualExpenseStorage = {
-      load: jest.fn().mockResolvedValue(null),
+      load: jest.fn().mockResolvedValue({ ok: true, payload: null }),
       save: jest.fn().mockRejectedValue(new Error('Keystore unavailable')),
       clear: jest.fn().mockResolvedValue(true),
     };
@@ -1873,5 +1877,437 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
     );
     expect(fetchMock).not.toHaveBeenCalled();
     expect(screen.getByTestId('manual-amount-input').props.editable).toBe(true);
+  });
+
+  it('waits for pending-storage hydration before opening manual form on + Catat manual and Isi manual so a blank form cannot overwrite a persisted pending save', async () => {
+    const persistedPending: CreateManualExpensePayload = {
+      request_id: FAKE_REQUEST_ID_1,
+      amount: 25000,
+      merchant: 'Fotokopi Kampus',
+      spent_on: '2026-12-29',
+    };
+
+    // Part A: Tapping + Catat manual while hydration is still loading.
+    const loadGateA: {
+      resolve: ((result: PendingManualExpenseLoadResult) => void) | null;
+    } = { resolve: null };
+    const slowStorageA: PendingManualExpenseStorage = {
+      load: jest.fn(
+        () =>
+          new Promise<PendingManualExpenseLoadResult>((resolve) => {
+            loadGateA.resolve = resolve;
+          })
+      ),
+      save: jest.fn().mockResolvedValue(undefined),
+      clear: jest.fn().mockResolvedValue(true),
+    };
+
+    const appA = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={slowStorageA}
+      />
+    );
+
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    expect(screen.queryByTestId('manual-expense-screen')).toBeNull();
+
+    await act(async () => {
+      loadGateA.resolve?.({ ok: true, payload: persistedPending });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-uncertain-banner')).toBeTruthy();
+    });
+    expect(screen.getByTestId('manual-amount-input').props.value).toBe(
+      '25.000'
+    );
+    expect(screen.getByTestId('manual-amount-input').props.editable).toBe(
+      false
+    );
+    await appA.unmount();
+
+    // Part B: Tapping Isi manual from OCR fallback while hydration is still loading.
+    const loadGateB: {
+      resolve: ((result: PendingManualExpenseLoadResult) => void) | null;
+    } = { resolve: null };
+    const slowStorageB: PendingManualExpenseStorage = {
+      load: jest.fn(
+        () =>
+          new Promise<PendingManualExpenseLoadResult>((resolve) => {
+            loadGateB.resolve = resolve;
+          })
+      ),
+      save: jest.fn().mockResolvedValue(undefined),
+      clear: jest.fn().mockResolvedValue(true),
+    };
+
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(FAKE_IMAGE_URI),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+
+    const appB = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        extractText={jest.fn().mockResolvedValue('   ')}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={slowStorageB}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-manual-fallback')).toBeTruthy();
+    });
+
+    mockShareState = {
+      ...mockShareState,
+      hasShareIntent: false,
+      shareIntent: EMPTY_SHARE_INTENT,
+    };
+
+    await fireEvent.press(screen.getByTestId('manual-fallback-open-button'));
+    expect(screen.queryByTestId('manual-expense-screen')).toBeNull();
+
+    await act(async () => {
+      loadGateB.resolve?.({ ok: true, payload: persistedPending });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-uncertain-banner')).toBeTruthy();
+    });
+    expect(screen.getByTestId('manual-merchant-input').props.value).toBe(
+      'Fotokopi Kampus'
+    );
+    await appB.unmount();
+  });
+
+  it('shows a retryable storage error card on transient read failure, blocks blank manual forms, preserves storage, and recovers on Coba lagi', async () => {
+    let raw: string | null = null;
+    let shouldFailNextRead = false;
+    const deleteMock = jest.fn(async () => {
+      raw = null;
+    });
+    const flakyStore: SecureStoreAdapter = {
+      WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
+      getItemAsync: jest.fn(async () => {
+        if (shouldFailNextRead) {
+          shouldFailNextRead = false;
+          throw new Error('Transient Keystore read error');
+        }
+        return raw;
+      }),
+      setItemAsync: jest.fn(async (_key, value) => {
+        raw = value;
+      }),
+      deleteItemAsync: deleteMock,
+    };
+    const flakyStorage = createPendingManualExpenseStorage(flakyStore);
+
+    const failFetch = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockRejectedValueOnce(new TypeError('Network request failed'));
+
+    const firstApp = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: failFetch })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={flakyStorage}
+      />
+    );
+
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '25000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-uncertain-banner')).toBeTruthy();
+    });
+    await firstApp.unmount();
+
+    // Reopen app while Keystore read fails transiently.
+    deleteMock.mockClear();
+    shouldFailNextRead = true;
+
+    const secondApp = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={flakyStorage}
+      />
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('home-pending-storage-error-card')
+      ).toBeTruthy();
+    });
+    expect(deleteMock).not.toHaveBeenCalled();
+
+    // Tapping + Catat manual MUST NOT open a blank form while storage read failed.
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    expect(screen.queryByTestId('manual-expense-screen')).toBeNull();
+
+    // Tapping Coba lagi retries load() and recovers the preserved pending expense.
+    await fireEvent.press(
+      screen.getByTestId('home-pending-storage-retry-button')
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('home-pending-manual-card')).toBeTruthy();
+    });
+    expect(screen.getByTestId('home-pending-manual-amount')).toHaveTextContent(
+      'Rp25.000'
+    );
+    await secondApp.unmount();
+  });
+
+  it('isolates the first queued receipt to a unique cache path so a second receipt with the exact same filename cannot delete or overwrite it', async () => {
+    const isolatedFirstUri =
+      'file:///data/user/0/com.strugo.app/cache/strugo-queued-unique-1.jpg';
+    const isolateMock = jest.fn().mockResolvedValue(isolatedFirstUri);
+    const cleanupMock = jest.fn().mockResolvedValue(true);
+    const extractTextMock = jest
+      .fn()
+      .mockResolvedValue('WARUNG BU SARI\nTotal Rp20.000');
+    const receiptFetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue(
+        createJsonResponse(201, {
+          id: '3f8a1b6e-5c27-4d93-a1f4-6e0b9c2d7a51',
+          amount: 20000,
+          merchant: 'WARUNG BU SARI',
+          spent_on: '2026-12-29',
+          source: 'receipt',
+          created_at: '2026-12-29T07:00:00Z',
+        })
+      );
+
+    const app = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={cleanupMock}
+        extractText={extractTextMock}
+        getTodayLocalDate={() => '2026-12-29'}
+        isolateCachedImage={isolateMock}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: receiptFetchMock })
+        }
+      />
+    );
+
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+
+    // First shared receipt arrives at FAKE_IMAGE_URI.
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(FAKE_IMAGE_URI),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+    await app.rerender(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={cleanupMock}
+        extractText={extractTextMock}
+        getTodayLocalDate={() => '2026-12-29'}
+        isolateCachedImage={isolateMock}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: receiptFetchMock })
+        }
+      />
+    );
+
+    expect(isolateMock).toHaveBeenCalledTimes(1);
+    expect(isolateMock).toHaveBeenCalledWith(FAKE_IMAGE_URI);
+
+    // Reset shareIntent, then share a SECOND receipt with the EXACT SAME filename/URI!
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: false,
+      shareIntent: EMPTY_SHARE_INTENT,
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+    await app.rerender(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={cleanupMock}
+        extractText={extractTextMock}
+        getTodayLocalDate={() => '2026-12-29'}
+        isolateCachedImage={isolateMock}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: receiptFetchMock })
+        }
+      />
+    );
+
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(FAKE_IMAGE_URI),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+    await app.rerender(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={cleanupMock}
+        extractText={extractTextMock}
+        getTodayLocalDate={() => '2026-12-29'}
+        isolateCachedImage={isolateMock}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: receiptFetchMock })
+        }
+      />
+    );
+
+    await waitFor(() => {
+      expect(cleanupMock).toHaveBeenCalledWith(FAKE_IMAGE_URI);
+    });
+    expect(cleanupMock).not.toHaveBeenCalledWith(isolatedFirstUri);
+    expect(screen.getByTestId('manual-deferred-share-notice')).toBeTruthy();
+
+    // Close clean manual form -> OCR runs on the isolated first URI!
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: false,
+      shareIntent: EMPTY_SHARE_INTENT,
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+    await fireEvent.press(screen.getByTestId('manual-expense-back-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-saved')).toBeTruthy();
+    });
+    expect(extractTextMock).toHaveBeenCalledWith(isolatedFirstUri);
+  });
+
+  it('warns in the logout confirmation sheet when a pending manual expense exists and preserves a failed receipt card after closing or saving a pending manual expense', async () => {
+    const sharedPendingStorage = createTestPendingStorage();
+    const fetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockRejectedValueOnce(new TypeError('Network request failed'))
+      .mockResolvedValueOnce(createJsonResponse(201, SAMPLE_SAVED_EXPENSE));
+
+    const app = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        extractText={jest.fn().mockResolvedValue('   ')}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={sharedPendingStorage}
+      />
+    );
+
+    // Create a pending manual expense.
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    await fireEvent.changeText(
+      screen.getByTestId('manual-amount-input'),
+      '25000'
+    );
+    await fireEvent.changeText(
+      screen.getByTestId('manual-merchant-input'),
+      'Fotokopi Kampus'
+    );
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-uncertain-banner')).toBeTruthy();
+    });
+    await fireEvent.press(screen.getByTestId('manual-expense-back-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('home-pending-manual-card')).toBeTruthy();
+    });
+
+    // Small Fix 1: Logout confirmation warns about clearing the pending manual expense.
+    await fireEvent.press(screen.getByTestId('logout-button'));
+    expect(screen.getByTestId('logout-confirm-sheet')).toBeTruthy();
+    expect(screen.getByTestId('logout-confirm-description')).toHaveTextContent(
+      /catatan manual yang belum pasti tersimpan/i
+    );
+    await fireEvent.press(screen.getByTestId('logout-cancel-button'));
+
+    // Small Fix 2: Share an unreadable receipt -> tap Isi manual -> opens pending first ->
+    // returning via Kembali AND later completing/saving the pending save MUST keep the
+    // failed receipt's Isi manual card intact!
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(FAKE_IMAGE_URI),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+    await app.rerender(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        createManualExpenseApi={(options) =>
+          createManualExpense({ ...options, fetchImpl: fetchMock })
+        }
+        createRequestId={() => FAKE_REQUEST_ID_1}
+        extractText={jest.fn().mockResolvedValue('   ')}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={sharedPendingStorage}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-manual-fallback')).toBeTruthy();
+    });
+
+    mockShareState = {
+      ...mockShareState,
+      hasShareIntent: false,
+      shareIntent: EMPTY_SHARE_INTENT,
+    };
+
+    await fireEvent.press(screen.getByTestId('manual-fallback-open-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-uncertain-banner')).toBeTruthy();
+    });
+
+    // Returning via Kembali preserves receipt-manual-fallback card.
+    await fireEvent.press(screen.getByTestId('manual-expense-back-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-manual-fallback')).toBeTruthy();
+    });
+
+    // Reopening from receipt-manual-fallback and saving the pending expense ALSO preserves it.
+    await fireEvent.press(screen.getByTestId('manual-fallback-open-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-uncertain-banner')).toBeTruthy();
+    });
+    await fireEvent.press(screen.getByTestId('manual-expense-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-manual-fallback')).toBeTruthy();
+    });
+
+    // Now tapping Isi manual opens a clean manual form for the failed receipt with the info banner!
+    await fireEvent.press(screen.getByTestId('manual-fallback-open-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-fallback-banner')).toBeTruthy();
+    });
+    expect(screen.getByTestId('manual-amount-input').props.value).toBe('');
   });
 });

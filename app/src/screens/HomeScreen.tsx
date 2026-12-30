@@ -37,6 +37,7 @@ interface HomeScreenProps {
   readonly envResult: EnvResult;
   readonly receiptState?: ReceiptFlowState;
   readonly pendingManualExpense?: CreateManualExpensePayload | null;
+  readonly pendingStorageError?: string | null;
   readonly lastSavedManualExpense?: ManualExpenseRecord | null;
   readonly isSigningOut?: boolean;
   readonly onSignOut?: () => void;
@@ -50,6 +51,7 @@ interface HomeScreenProps {
   ) => void;
   readonly onOpenManualExpense?: () => void;
   readonly onResumePendingManualExpense?: () => void;
+  readonly onRetryLoadPendingManualExpense?: () => void;
   readonly onDismissManualSaved?: () => void;
 }
 
@@ -59,6 +61,7 @@ export function HomeScreen({
   envResult,
   receiptState = { status: 'idle' },
   pendingManualExpense = null,
+  pendingStorageError = null,
   lastSavedManualExpense = null,
   isSigningOut = false,
   onSignOut,
@@ -69,6 +72,7 @@ export function HomeScreen({
   onManualInputPress,
   onOpenManualExpense,
   onResumePendingManualExpense,
+  onRetryLoadPendingManualExpense,
   onDismissManualSaved,
 }: HomeScreenProps) {
   const [isLogoutConfirmVisible, setIsLogoutConfirmVisible] = useState(false);
@@ -79,10 +83,15 @@ export function HomeScreen({
     onSignOut?.();
   };
 
-  const hasPendingCardVisible =
-    pendingManualExpense !== null &&
+  const hasPendingOrStorageWarning =
+    pendingManualExpense !== null || pendingStorageError !== null;
+
+  const hasPrimaryCardVisible =
+    hasPendingOrStorageWarning &&
     !isLogoutConfirmVisible &&
     receiptState.status === 'idle';
+
+  const isManualFabDisabled = pendingStorageError !== null;
 
   const showFloatingManualCta =
     Boolean(onOpenManualExpense) &&
@@ -130,9 +139,13 @@ export function HomeScreen({
         {isLogoutConfirmVisible ? (
           <View style={styles.confirmSheet} testID="logout-confirm-sheet">
             <Text style={styles.confirmTitle}>Keluar dari Strugo?</Text>
-            <Text style={styles.confirmDescription}>
-              Sesi di HP ini akan dihapus. Kamu perlu masuk lagi dengan Google
-              untuk mencatat pengeluaran.
+            <Text
+              style={styles.confirmDescription}
+              testID="logout-confirm-description"
+            >
+              {hasPendingOrStorageWarning
+                ? 'Sesi di HP ini akan dihapus, termasuk catatan manual yang belum pasti tersimpan. Kamu perlu masuk lagi dengan Google untuk mencatat pengeluaran.'
+                : 'Sesi di HP ini akan dihapus. Kamu perlu masuk lagi dengan Google untuk mencatat pengeluaran.'}
             </Text>
 
             <View style={styles.confirmButtonRow}>
@@ -189,7 +202,40 @@ export function HomeScreen({
           />
         ) : (
           <>
-            {pendingManualExpense ? (
+            {pendingStorageError ? (
+              <View
+                accessibilityRole="alert"
+                style={styles.pendingStorageErrorCard}
+                testID="home-pending-storage-error-card"
+              >
+                <View style={styles.pendingCardInner}>
+                  <View style={styles.pillDanger}>
+                    <View style={styles.dangerDot} />
+                    <Text style={styles.pillDangerText}>
+                      Gagal memuat catatan
+                    </Text>
+                  </View>
+
+                  <Text style={styles.pendingDescription}>
+                    {pendingStorageError}
+                  </Text>
+                </View>
+
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={onRetryLoadPendingManualExpense}
+                  style={({ pressed }) => [
+                    styles.buttonBase,
+                    pressed
+                      ? styles.primaryButtonPressed
+                      : styles.primaryButton,
+                  ]}
+                  testID="home-pending-storage-retry-button"
+                >
+                  <Text style={styles.primaryButtonText}>Coba lagi</Text>
+                </Pressable>
+              </View>
+            ) : pendingManualExpense ? (
               <View
                 style={styles.pendingManualCard}
                 testID="home-pending-manual-card"
@@ -358,25 +404,31 @@ export function HomeScreen({
         <Pressable
           accessibilityLabel="Catat pengeluaran manual"
           accessibilityRole="button"
+          accessibilityState={{ disabled: isManualFabDisabled }}
+          disabled={isManualFabDisabled}
           onPress={onOpenManualExpense}
           style={({ pressed }) => [
             styles.floatingCtaBase,
             { bottom: insets.bottom + spacing.lg },
-            hasPendingCardVisible
-              ? pressed
-                ? styles.floatingCtaSecondaryPressed
-                : styles.floatingCtaSecondary
-              : pressed
-                ? styles.floatingCtaPrimaryPressed
-                : styles.floatingCtaPrimary,
+            isManualFabDisabled
+              ? styles.floatingCtaDisabled
+              : hasPrimaryCardVisible
+                ? pressed
+                  ? styles.floatingCtaSecondaryPressed
+                  : styles.floatingCtaSecondary
+                : pressed
+                  ? styles.floatingCtaPrimaryPressed
+                  : styles.floatingCtaPrimary,
           ]}
           testID="home-manual-expense-fab"
         >
           <Text
             style={
-              hasPendingCardVisible
-                ? styles.floatingCtaSecondaryText
-                : styles.floatingCtaPrimaryText
+              isManualFabDisabled
+                ? styles.floatingCtaDisabledText
+                : hasPrimaryCardVisible
+                  ? styles.floatingCtaSecondaryText
+                  : styles.floatingCtaPrimaryText
             }
           >
             + Catat manual
@@ -430,6 +482,15 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     marginBottom: spacing.xl,
   },
+  pendingStorageErrorCard: {
+    borderRadius: radii.card,
+    borderWidth: layout.hairline,
+    borderColor: colors.dangerBorder,
+    backgroundColor: colors.surface,
+    padding: spacing.sm,
+    marginBottom: spacing.md,
+    gap: spacing.sm,
+  },
   pendingManualCard: {
     borderRadius: radii.card,
     borderWidth: layout.hairline,
@@ -442,6 +503,29 @@ const styles = StyleSheet.create({
   pendingCardInner: {
     paddingHorizontal: spacing.sm,
     paddingTop: spacing.sm,
+  },
+  pillDanger: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    borderRadius: radii.pill,
+    borderWidth: layout.hairline,
+    borderColor: colors.dangerBorder,
+    backgroundColor: colors.dangerSurface,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    marginBottom: spacing.sm,
+  },
+  dangerDot: {
+    width: spacing.sm,
+    height: spacing.sm,
+    borderRadius: radii.pill,
+    backgroundColor: colors.dangerSolid,
+  },
+  pillDangerText: {
+    ...typography.caption,
+    color: colors.dangerText,
   },
   pillWarning: {
     alignSelf: 'flex-start',
@@ -700,5 +784,14 @@ const styles = StyleSheet.create({
   floatingCtaSecondaryText: {
     ...typography.bodyStrong,
     color: colors.textPrimary,
+  },
+  floatingCtaDisabled: {
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: layout.hairline,
+    borderColor: colors.borderSubtle,
+  },
+  floatingCtaDisabledText: {
+    ...typography.bodyStrong,
+    color: colors.textMuted,
   },
 });

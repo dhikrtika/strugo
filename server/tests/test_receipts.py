@@ -134,7 +134,11 @@ def test_total_without_payment_proof_saves_nothing(db, headers):
 @pytest.mark.parametrize("detail", [
     "Total\n0812345678", "Total: 0812345678", "Total\n025000", "Total dibayar 628123456",
     "Total 62812345", "Total\n628123456789", "Total +62 812 345 678", "Bayar\n0812-345-678",
+    "Total Rp0812345678", "Total\nRp 0215551234", "Total Rp628123456", "IDR 0812345678",
+    "Total Rp +62 812 345 678", "Total Rp0812-345-678", "Jumlah Rp0812345678",
     "Total Rp25.000\nREF\nUND", "Total Rp25.000\n rEf \n\n uNd ",
+    "Total Rp25.000\nREF\nUNDED", "Total Rp25.000\nREF\nUNDS", "Total Rp25.000\nREF\nUNDING",
+    "Total Rp25.000\nREF:\nUND", "Total Rp25.000\nREF:\nUNDED",
 ])
 def test_phone_amount_or_split_refund_opens_form(db, headers, detail):
     text = f"Pembayaran QRIS Berhasil\nMerchant: Kedai Uji\n{detail}\n28 Des 2026"

@@ -133,12 +133,12 @@ AMOUNTS = {"total", "paid", "payment", "plain", "count", "nominal", "subtotal", 
            "cash", "change", "tender", "qris", "remaining"}
 
 
-def parse_amount(value):
+def parse_amount(value, *, payment=False):
     match = MONEY.fullmatch(value)
-    if not match:
+    if not match or (match[4] and not CURRENCY.match(value)):
         return None
-    # A bare number can be a phone number even when paired with a total label.
-    if match[3] and not CURRENCY.match(value) and (match[4] or re.match(r"0\d|628\d{5}", match[3])):
+    # Rp can precede a phone number too. Keep short, padded currency amounts.
+    if payment and match[3] and (value.startswith("0") or re.match(r"0\d{7}|628\d{5}", match[3])):
         return None
     digits = (match[1] or match[2] or match[3]).replace(".", "").replace(",", "").lstrip("0")
     if len(digits) <= 10 and int(digits or 0) <= 1_000_000_000:
@@ -369,15 +369,16 @@ def read_numbers(rows):
             if not parse_date(value) and not add_adjustment(numbers, kind, value):
                 return None
         elif kind in AMOUNTS:
-            amount = parse_amount(value)
+            if kind == "count" and not CURRENCY.match(value):
+                kind = "quantity"
+            payment = kind not in ("quantity", "unit", "cash", "change", "remaining")
+            amount = parse_amount(value, payment=payment)
             if amount is None or (not amount and kind not in ("remaining", "change")):
                 return None
             if kind == "plain" and (not CURRENCY.match(value) or previous == "unknown"):
                 return None
             if kind in ("tender", "qris") and not (CURRENCY.match(value) or GROUPED.search(value)):
                 return None
-            if kind == "count" and not CURRENCY.match(value):
-                kind = "quantity"
             if kind == "nominal" and not (CURRENCY.match(value) or GROUPED.search(value)):
                 kind = "base"
             key = {"paid": "total", "count": "nominal", "payment": "tender", "qris": "tender"}.get(kind, kind)
@@ -444,6 +445,19 @@ def read_receipt(text: str) -> Receipt:
     return replace(receipt, is_clear=clear)
 
 
+def split_status(first, second):
+    word = first.removesuffix(":") + second
+    if not BLOCKED.fullmatch(word):
+        # Match REF/UNDED against refund and FAI/LING against failed.
+        ending = re.search(r"(?:ed|s|ing)$", word, re.I)
+        if not ending:
+            return False
+        stem = word[:ending.start()]
+        if not (BLOCKED.fullmatch(stem) or BLOCKED.fullmatch(stem + "ed")):
+            return False
+    return not BLOCKED.fullmatch(first) and not BLOCKED.fullmatch(second)
+
+
 def _read_receipt(cleaned: str) -> Receipt:
     lines = [" ".join(line.split()) for line in cleaned.splitlines() if line.strip()]
     rows = list(pair_columns(lines))
@@ -452,10 +466,7 @@ def _read_receipt(cleaned: str) -> Receipt:
     status = " ".join(line for line in lines if not ADVICE.fullmatch(line))
     # OCR can turn REF/UND into a reference. Require a whole word spanning both rows.
     fragments = (line.replace(" ", "") for line in lines)
-    blocked = BLOCKED.search(status) or any(
-        BLOCKED.fullmatch(first + second) and not BLOCKED.fullmatch(first) and not BLOCKED.fullmatch(second)
-        for first, second in pairwise(fragments)
-    )
+    blocked = BLOCKED.search(status) or any(split_status(a, b) for a, b in pairwise(fragments))
     amount, paid = (None, False) if blocked else read_payment(rows)
     clear = bool(paid and shop_clear and date_clear and has_purchase(rows, lines, name)
                  and all(known_detail(kind, value) for kind, value in rows))

@@ -14,6 +14,8 @@ PAID = "Pembayaran QRIS Berhasil\nKedai Biru\nTotal Rp25.000"
 @pytest.mark.parametrize("status", [
     "REF\nUND", "r e F\n\nu N d", "Re\nfund", "CAN\nCEL", "CAN\nCELLED",
     "GA\nGAL", "BA\nTAL", "VO\nID", "FAI\nLED", "PENGEM\nBALIAN",
+    "r e f\n\nu N d E d", "VO\nIDED", "VOI\nDING", "CAN\nCELS", "REVER\nSALS",
+    "FAI\nLING", "CAN\nCELLING", "REJ\nECTS",
 ])
 def test_split_status_blocks_payment(status):
     result = read_receipt(f"{PAID}\n{status}")
@@ -29,11 +31,26 @@ def test_split_status_blocks_payment(status):
     ("Kedai Uji", "Total 628.123.456", 628123456),
     ("Kedai Cancel", "Total Rp25.000", 25000),
     ("Kopi Payl Ater", "Total Rp25.000", 25000),
+    ("Kedai Uji", "Total Rp628.123.456", 628123456),
+    ("Kedai Uji", "Total Rp025000", 25000),
+    ("Kedai Uji", "Total Rp62812,00", 62812),
+    ("Kedai Uji", "Total Rp25.000\nREF\nUNDEFINED", 25000),
+    ("Kedai Uji", "Total Rp25.000\nREF REFUNDS", 25000),
 ])
 def test_valid_totals_and_references_stay_clear(shop, detail, amount):
     result = read_receipt(f"Pembayaran QRIS Berhasil\n{shop}\n{detail}")
     assert result.is_clear
     assert (result.merchant, result.amount) == (shop, amount)
+
+
+@pytest.mark.parametrize("detail", [
+    "Jumlah 02\nHarga satuan 12.500", "Poin 0012", "Poin 000012", "Biaya admin 00",
+    "Tunai 025000", "Tunai 030000\nKembali 05000",
+])
+def test_padded_details_preserve_total(detail):
+    result = read_receipt(f"{PAID}\n{detail}")
+    assert result.is_clear
+    assert (result.amount, result.merchant) == (25000, "Kedai Biru")
 
 
 @pytest.mark.parametrize("chunk", ["R\n", "REF\nUNX\n", "628"])

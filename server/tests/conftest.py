@@ -10,8 +10,10 @@ os.environ["GOOGLE_CLIENT_ID"] = "test-client-id"
 import pytest
 from alembic import command
 from alembic.config import Config
+from sqlalchemy.orm import Session
 
 from database import SessionLocal, engine
+from models import Expense
 
 
 @pytest.fixture
@@ -31,3 +33,20 @@ def observer(db):
         connection.exec_driver_sql("PRAGMA busy_timeout=50")
     with closing(sqlite3.connect(engine.url.database)) as reader:
         yield reader
+
+
+@pytest.fixture
+def miss_first_lookup(monkeypatch):
+    # Simulate a stale first read of an already committed competing save.
+    scalar = Session.scalar
+
+    def miss_once(session, statement, *args, **kwargs):
+        if statement.column_descriptions[0]["entity"] is Expense:
+            monkeypatch.setattr(Session, "scalar", scalar)
+            return None
+        return scalar(session, statement, *args, **kwargs)
+
+    def enable():
+        monkeypatch.setattr(Session, "scalar", miss_once)
+
+    return enable

@@ -1,12 +1,13 @@
 import json
 import logging
 from datetime import date
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Query, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints, TypeAdapter, ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
@@ -23,11 +24,14 @@ from auth import (
 )
 from database import get_db
 from expenses import (
+    BudgetRequest,
     ExpenseChanges,
     ExpenseRequest,
     ReceiptRequest,
     list_expenses,
     lock_expenses,
+    monthly_summary,
+    save_budget,
     save_manual,
     save_receipt,
     update_expense,
@@ -48,6 +52,17 @@ ERRORS = {
 MONTH_ERROR = "Gunakan bulan yang valid dalam format YYYY-MM."
 
 
+def check_year(month: str):
+    if month.startswith("0000"):
+        raise ValueError(MONTH_ERROR)
+    return month
+
+
+Month = Annotated[
+    str, StringConstraints(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$"), AfterValidator(check_year),
+]
+
+
 def error_response(code, *, fields=None, headers=None):
     status, message = ERRORS[code]
     error = {"code": code, "message": message}
@@ -62,7 +77,7 @@ async def validation_error(request: Request, exc: RequestValidationError):
     for problem in exc.errors():
         if problem["loc"] == ("path", "id"):
             return error_response("not_found")
-        if problem["loc"] == ("query", "month"):
+        if problem["loc"] in (("query", "month"), ("path", "month")):
             fields["month"] = MONTH_ERROR
         if problem["loc"] == ("body", "id_token"):
             fields["id_token"] = "Token Google harus berisi 1 sampai 10000 karakter."
@@ -144,6 +159,7 @@ def logout(
 receipt_body = TypeAdapter(ReceiptRequest)
 expense_body = TypeAdapter(ExpenseRequest)
 changes_body = TypeAdapter(ExpenseChanges)
+budget_body = TypeAdapter(BudgetRequest)
 
 
 def request_schema(adapter, **extra):
@@ -222,12 +238,10 @@ async def submit_expense(
 
 @app.get("/v1/expenses")
 def get_expenses(
-    month: str = Query(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$"),
+    month: Month,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if month.startswith("0000"):
-        return error_response("validation_error", fields={"month": MONTH_ERROR})
     return list_expenses(db, user.id, date.fromisoformat(month + "-01"))
 
 
@@ -281,3 +295,26 @@ def delete_expense(
     if result.rowcount == 0:
         raise HTTPException(404)
     db.commit()
+
+
+@app.put("/v1/budgets/{month}", openapi_extra=request_schema(budget_body))
+async def put_budget(
+    month: Month,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        body = budget_body.validate_json(checked_json(await request.body()))
+    except ValidationError as exc:
+        return invalid_body(exc)
+    return await run_in_threadpool(save_budget, db, user.id, month, body["amount"])
+
+
+@app.get("/v1/summary")
+def get_summary(
+    month: Month,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return monthly_summary(db, user.id, month)

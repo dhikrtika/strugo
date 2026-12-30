@@ -379,16 +379,17 @@ def test_delete_only_selected_expense(db, headers, source):
     assert listed(other) == {"expenses": [theirs]}
 
 
-def test_delete_unknown_foreign_and_invalid_ids(db, headers):
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+def test_unknown_foreign_and_invalid_ids(db, headers, method):
     mine = save(headers).json()
     other = login(db, "user-b")
     theirs = receipt(other)
     for target in (uuid4(), theirs["id"], "invalid"):
-        response = client.delete(f"{PATH}/{target}", headers=headers)
+        response = client.request(method, f"{PATH}/{target}", headers=headers)
         assert response.status_code == 404
-        assert response.json() == {"error": {
-            "code": "not_found", "message": "Halaman tidak ditemukan.",
-        }}
+        assert response.content == (
+            b'{"error":{"code":"not_found","message":"Catatan tidak ditemukan."}}'
+        )
     assert listed(headers) == {"expenses": [mine]}
     assert listed(other) == {"expenses": [theirs]}
 

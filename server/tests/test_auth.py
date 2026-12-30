@@ -616,3 +616,28 @@ def test_logout_only_ends_current_session(db, google_token, monkeypatch):
     assert db.query(LoginSession).count() == 1
     assert logout(other["token"]).status_code == 204
     assert db.query(LoginSession).count() == 0
+
+
+@pytest.mark.parametrize("suffix", [
+    b',"id_token":"fake-private-token"}',
+    b',"extra":{"x":1,"x":2}}',
+    b',"extra":NaN}',
+    b',"extra":Infinity}',
+    b',"extra":-Infinity}',
+    b',',
+    b',"extra":"\xff"}',
+])
+def test_invalid_login_json(db, monkeypatch, caplog, suffix):
+    verify = Mock(return_value="user-a")
+    monkeypatch.setattr("main.verify_google_token", verify)
+    response = client.post(
+        "/v1/auth/google", content=b'{"id_token":"fake-private-token"' + suffix,
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 422
+    assert response.json() == {"error": {
+        "code": "validation_error", "message": "Periksa lagi data yang kamu kirim.",
+    }}
+    assert "fake-private-token" not in response.text + caplog.text
+    verify.assert_not_called()
+    assert db.query(User).count() == db.query(LoginSession).count() == 0

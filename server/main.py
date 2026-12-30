@@ -1,4 +1,6 @@
+import json
 import logging
+import math
 from datetime import date
 from uuid import UUID
 
@@ -151,6 +153,29 @@ def request_schema(adapter, **extra):
     }}
 
 
+def check_keys(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError
+
+
+def check_number(value):
+    if not math.isfinite(float(value)):
+        raise ValueError
+
+
+def checked_json(raw: bytes) -> bytes:
+    # Check every object, even in ignored fields. Keep Pydantic's JSON parsing
+    # for field types, Unicode and nesting limits.
+    try:
+        json.loads(
+            raw.decode("utf-8"), object_pairs_hook=check_keys,
+            parse_constant=check_number, parse_float=check_number,
+        )
+    except (ValueError, RecursionError):
+        raise HTTPException(422) from None
+    return raw
+
+
 def invalid_body(exc: ValidationError):
     messages = {
         "request_id": "Gunakan UUID yang valid.",
@@ -177,7 +202,7 @@ async def submit_receipt(
 ):
     # Parse only after login. Keep the raw body out of FastAPI validation errors.
     try:
-        body = receipt_body.validate_json(await request.body())
+        body = receipt_body.validate_json(checked_json(await request.body()))
     except ValidationError as exc:
         return invalid_body(exc)
     return await run_in_threadpool(save_receipt, db, user.id, body)
@@ -190,7 +215,7 @@ async def submit_expense(
     db: Session = Depends(get_db),
 ):
     try:
-        body = expense_body.validate_json(await request.body())
+        body = expense_body.validate_json(checked_json(await request.body()))
     except ValidationError as exc:
         return invalid_body(exc)
     return await run_in_threadpool(save_manual, db, user.id, body)
@@ -232,7 +257,7 @@ async def edit_expense(
     db: Session = Depends(get_db),
 ):
     try:
-        changes = changes_body.validate_json(await request.body())
+        changes = changes_body.validate_json(checked_json(await request.body()))
     except ValidationError as exc:
         return invalid_body(exc)
     if not changes:

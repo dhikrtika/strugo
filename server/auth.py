@@ -72,7 +72,7 @@ def create_session(db: Session, user: User):
     expired_ids = (
         select(LoginSession.id)
         .where(LoginSession.expires_at <= now)
-        .order_by(LoginSession.id)
+        .order_by(LoginSession.expires_at)
         .limit(100)
         .with_for_update(skip_locked=True)
     )

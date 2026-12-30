@@ -272,11 +272,39 @@ def seed_expired_sessions(db, count):
 
 def test_login_clears_expired_sessions_in_batches(db, google_token):
     seed_expired_sessions(db, 101)
+    # The first row expired last, so it must survive the first batch.
+    db.query(LoginSession).filter_by(token_hash="0").one().expires_at = (
+        utc_now() - timedelta(hours=1)
+    )
+    db.commit()
     token = google_token()
     expired = db.query(LoginSession).filter(LoginSession.expires_at <= utc_now())
     for remaining in (1, 0):
         assert login(token).status_code == 200
         assert expired.count() == remaining
+        if remaining:
+            assert expired.one().token_hash == "0"
+
+
+def test_login_cleanup_uses_expiry_index(db, google_token):
+    plan = []
+
+    def explain_cleanup(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("DELETE FROM login_sessions"):
+            rows = cursor.connection.execute("EXPLAIN QUERY PLAN " + statement, parameters)
+            plan.extend(row[3] for row in rows)
+
+    event.listen(engine, "before_cursor_execute", explain_cleanup)
+    try:
+        assert login(google_token()).status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", explain_cleanup)
+
+    assert any(
+        "SEARCH login_sessions" in step and "ix_login_sessions_expires_at" in step
+        for step in plan
+    ), plan
+    assert not any("SCAN login_sessions" in step or "TEMP B-TREE" in step for step in plan)
 
 
 def test_login_with_10000_expired_sessions(db, google_token):

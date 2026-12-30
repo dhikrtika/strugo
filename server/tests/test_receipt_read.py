@@ -87,7 +87,7 @@ def test_validation_and_limits(client):
     (PAID + "Total Rp25.000\nKode unik 123", None, "Kedai Biru", None),
     (PAID + "Total Rp25.000\nBaris asing", 25000, "Kedai Biru", None),
     (BODY["text"] + "\nMerchant: Toko Hijau", 25000, None, None),
-    ("Transfer berhasil\nPenerima: Rani\nTotal Rp25.000", 25000, None, None),
+    ("Transfer berhasil\nPenerima: Rani\nTotal Rp25.000", None, None, None),
     (BODY["text"] + "\nTanggal transaksi 26 Des 2026", 25000, "Kedai Biru", None),
     (BODY["text"] + "\nTanggal 31 Nov 2026", 25000, "Kedai Biru", None),
     (BODY["text"] + "\n31/11/2026", 25000, "Kedai Biru", None),

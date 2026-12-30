@@ -1,6 +1,6 @@
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 
@@ -425,8 +425,22 @@ def read_payment(rows):
     return total, proof and matches_total(numbers, total) and (not cash or bool(change) or cash == [total])
 
 
+CONTROLS = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
 def read_receipt(text: str) -> Receipt:
-    cleaned = re.sub(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\ud800-\udfff]", "", text)
+    spaced, count = CONTROLS.subn(" ", text)
+    receipt = _read_receipt(spaced)
+    if not count:
+        return receipt
+    # Spaces keep digits apart, but can hide words like REFUND.
+    joined = _read_receipt(CONTROLS.sub("", text))
+    clear = (receipt.is_clear and joined.is_clear and receipt.amount == joined.amount
+             and receipt.spent_on == joined.spent_on)
+    return replace(receipt, is_clear=clear)
+
+
+def _read_receipt(cleaned: str) -> Receipt:
     lines = [" ".join(line.split()) for line in cleaned.splitlines() if line.strip()]
     rows = list(pair_columns(lines))
     name, shop_clear = read_shop(rows)

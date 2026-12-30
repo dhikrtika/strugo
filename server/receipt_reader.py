@@ -428,19 +428,25 @@ def read_payment(rows):
 CONTROLS = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
 
 
-def read_receipt(text: str) -> Receipt:
+def read_receipt(text: str, *, for_review=False) -> Receipt:
     spaced, count = CONTROLS.subn(" ", text)
-    receipt = _read_receipt(spaced)
+    receipt = _read_receipt(spaced, for_review)
     if not count:
         return receipt
     # Spaces keep digits apart, but can hide words like REFUND.
-    joined = _read_receipt(CONTROLS.sub("", text))
+    joined = _read_receipt(CONTROLS.sub("", text), for_review)
     clear = (receipt.is_clear and joined.is_clear and receipt.amount == joined.amount
              and receipt.spent_on == joined.spent_on)
+    if for_review and not clear:
+        return Receipt(
+            receipt.amount if receipt.amount == joined.amount else None,
+            receipt.merchant if receipt.merchant == joined.merchant else None,
+            receipt.spent_on if receipt.spent_on == joined.spent_on else None,
+        )
     return replace(receipt, is_clear=clear)
 
 
-def _read_receipt(cleaned: str) -> Receipt:
+def _read_receipt(cleaned: str, for_review: bool) -> Receipt:
     lines = [" ".join(line.split()) for line in cleaned.splitlines() if line.strip()]
     rows = list(pair_columns(lines))
     name, shop_clear = read_shop(rows)
@@ -449,4 +455,22 @@ def _read_receipt(cleaned: str) -> Receipt:
     amount, paid = (None, False) if BLOCKED.search(status) else read_payment(rows)
     clear = bool(paid and shop_clear and date_clear and has_purchase(rows, lines, name)
                  and all(known_detail(kind, value) for kind, value in rows))
+    if for_review and not clear:
+        # The reader can identify a printed value even when the evidence conflicts.
+        if not paid:
+            amount = None
+        if not shop_clear or (name and not SHOP.search(name) and any(k == "recipient" for k, _ in rows)):
+            name = None
+        if not date_clear:
+            day = None
+        for index, (kind, value) in enumerate(rows):
+            if known_detail(kind, value) and (kind not in ("merchant", "recipient") or shop_clear):
+                continue
+            # Unrecognized details may hide another price or label the next date.
+            if CURRENCY.search(value) or BAD_NUM.search(value):
+                amount = None
+            if DATE_HINT.search(value) or (
+                kind == "unknown" and index + 1 < len(rows) and rows[index + 1][0] == "date"
+            ):
+                day = None
     return Receipt(amount, name[:100].rstrip() if name else None, day, clear)

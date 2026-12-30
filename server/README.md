@@ -10,7 +10,7 @@ Butuh [uv](https://docs.astral.sh/uv/getting-started/installation/). Jalankan da
 uv sync
 cp .env.example .env
 uv run alembic upgrade head
-uv run fastapi dev main.py
+FORWARDED_ALLOW_IPS="" uv run fastapi dev main.py
 ```
 
 `cp` cukup sekali, untuk membuat setelan di komputermu. `alembic upgrade head` membuat atau memperbarui tabel database, jadi jalankan lagi setiap ada migrasi baru.
@@ -18,6 +18,8 @@ uv run fastapi dev main.py
 Isi `GOOGLE_CLIENT_ID` di `.env` dengan ID klien OAuth Google untuk server Strugo. Server memakainya untuk memastikan token Google ditujukan ke Strugo.
 
 Buka http://127.0.0.1:8000/health. Hasilnya `{"status":"ok"}`. Dokumentasi API ada di http://127.0.0.1:8000/docs.
+
+Setiap proses server menghitung batas 60 permintaan per 60 detik per alamat IP untuk `POST /v1/receipts/read`. Sebelum online di balik proxy, atur server agar hanya menerima alamat IP asli pengguna dari proxy tepercaya.
 
 ## Menjalankan tes
 

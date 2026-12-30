@@ -1,6 +1,11 @@
 import json
 import logging
+from collections import OrderedDict, deque
 from datetime import date
+from ipaddress import IPv6Address, ip_address
+from math import ceil
+from threading import Lock
+from time import monotonic
 from typing import Annotated
 from uuid import UUID
 
@@ -14,6 +19,7 @@ from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
+from starlette.routing import get_route_path
 
 from auth import (
     create_session,
@@ -27,10 +33,12 @@ from expenses import (
     BudgetRequest,
     ExpenseChanges,
     ExpenseRequest,
+    ReadRequest,
     ReceiptRequest,
     list_expenses,
     lock_expenses,
     monthly_summary,
+    preview_receipt,
     save_budget,
     save_manual,
     save_receipt,
@@ -47,6 +55,7 @@ ERRORS = {
     "not_found": (404, "Halaman tidak ditemukan."),
     "method_not_allowed": (405, "Cara akses ini tidak diizinkan."),
     "validation_error": (422, "Periksa lagi data yang kamu kirim."),
+    "too_many_requests": (429, "Terlalu banyak permintaan. Coba lagi sebentar lagi, ya."),
     "server_error": (500, "Ada masalah di server. Coba lagi nanti."),
 }
 MONTH_ERROR = "Gunakan bulan yang valid dalam format YYYY-MM."
@@ -116,9 +125,61 @@ async def read_limited_body(request: Request, call_next):
 app.add_middleware(RequestBodyLimitMiddleware, max_body_size=128 * 1024)
 
 
+def rate_limit_key(ip: str | None) -> str | None:
+    if not ip:
+        return None
+    try:
+        address = ip_address(ip)
+    except ValueError:
+        return ip
+    if isinstance(address, IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return f"{IPv6Address(int(address) >> 64 << 64)}/64"
+    return str(address)
+
+
+class ReadLimit:
+    def __init__(self, clock=monotonic, max_clients=10000):
+        self.clock = clock
+        self.max_clients = max_clients
+        self.clients = OrderedDict()
+        self.lock = Lock()
+
+    def retry_after(self, ip):
+        key = rate_limit_key(ip)
+        with self.lock:
+            now = self.clock()
+            # Ordered by last accepted request. Never evict a live client to make room.
+            while self.clients:
+                oldest = next(iter(self.clients.values()))[-1]
+                if oldest > now - 60:
+                    if key not in self.clients and len(self.clients) >= self.max_clients:
+                        return max(1, ceil(oldest + 60 - now))
+                    break
+                self.clients.popitem(last=False)
+
+            times = self.clients.setdefault(key, deque())
+            while times and times[0] <= now - 60:
+                times.popleft()
+            if len(times) >= 60:
+                return max(1, ceil(times[0] + 60 - now))
+            times.append(now)
+            self.clients.move_to_end(key)
+            return 0
+
+
+READ_PATH = "/v1/receipts/read"
+read_limit = ReadLimit()
+
+
 @app.middleware("http")
 async def handle_server_error(request: Request, call_next):
     try:
+        if request.method == "POST" and get_route_path(request.scope) == READ_PATH:
+            wait = read_limit.retry_after(request.client.host if request.client else None)
+            if wait:
+                return error_response("too_many_requests", headers={"Retry-After": str(wait)})
         response = await call_next(request)
         if response.status_code == 413:
             return error_response("validation_error")
@@ -166,6 +227,7 @@ def logout(
     db.commit()
 
 
+read_body = TypeAdapter(ReadRequest)
 receipt_body = TypeAdapter(ReceiptRequest)
 expense_body = TypeAdapter(ExpenseRequest)
 changes_body = TypeAdapter(ExpenseChanges)
@@ -219,6 +281,15 @@ def invalid_body(exc: ValidationError):
     return error_response("validation_error", fields=fields)
 
 
+@app.post(READ_PATH, openapi_extra=request_schema(read_body))
+async def read_only(request: Request):
+    try:
+        body = read_body.validate_json(checked_json(await request.body()))
+    except ValidationError as exc:
+        return invalid_body(exc)
+    return await run_in_threadpool(preview_receipt, body)
+
+
 @app.post("/v1/receipts", status_code=201, openapi_extra=request_schema(receipt_body))
 async def submit_receipt(
     request: Request,
@@ -265,6 +336,8 @@ def get_expense(
     )
     if expense is None:
         raise HTTPException(404, "expense_not_found")
+    # As in get_current_user, do not hold a connection while waiting for a thread.
+    db.close()
     return expense
 
 

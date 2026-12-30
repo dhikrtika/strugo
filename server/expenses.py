@@ -1,4 +1,5 @@
 from calendar import monthrange
+from dataclasses import replace
 from datetime import UTC, date, timedelta
 from typing import Annotated, TypedDict
 from uuid import UUID
@@ -10,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models import Budget, Expense, User
-from receipt_reader import read_receipt
+from receipt_reader import Receipt, read_receipt
 
 
 def validate_date(value):
@@ -33,7 +34,7 @@ class BudgetRequest(TypedDict):
 class ExpenseRequest(TypedDict):
     request_id: UUID
     amount: Amount
-    merchant: Merchant
+    merchant: Merchant | None
     spent_on: LocalDate
 
 
@@ -43,12 +44,15 @@ class ExpenseChanges(TypedDict, total=False):
     spent_on: LocalDate
 
 
-class ReceiptRequest(BaseModel):
+class ReadRequest(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    request_id: UUID
     text: str = Field(min_length=1, max_length=10000, pattern=r"\S", repr=False)
     today: LocalDate
+
+
+class ReceiptRequest(ReadRequest):
+    request_id: UUID
     allow_duplicate: StrictBool = False
 
 
@@ -127,7 +131,10 @@ def list_expenses(db: Session, user_id: int, first: date):
         .where(expenses_in_month(user_id, first))
         .order_by(Expense.spent_on.desc(), Expense.created_at.desc(), Expense.id.desc())
     )
-    return {"expenses": [expense_data(row) for row in rows]}
+    result = {"expenses": [expense_data(row) for row in rows]}
+    # Do not hold a connection while a slow client reads a long list.
+    db.close()
+    return result
 
 
 def save_budget(db: Session, user_id: int, month: str, amount: int):
@@ -157,10 +164,23 @@ def monthly_summary(db: Session, user_id: int, month: str):
 
 
 def update_expense(db: Session, expense: Expense, changes: ExpenseChanges):
+    db.add(expense)
     for field, value in changes.items():
         setattr(expense, field, value)
     db.commit()
     return expense_data(expense)
+
+
+def receipt_for_today(receipt: Receipt, today: date):
+    if receipt.spent_on and receipt.spent_on - today > timedelta(days=1):
+        return replace(receipt, is_clear=False, spent_on=None)
+    if receipt.is_clear and receipt.spent_on is None:
+        return replace(receipt, spent_on=today)
+    return receipt
+
+
+def preview_receipt(body: ReadRequest):
+    return receipt_for_today(read_receipt(body.text, for_review=True), body.today)
 
 
 def save_receipt(db: Session, user_id: int, body: ReceiptRequest):
@@ -170,9 +190,8 @@ def save_receipt(db: Session, user_id: int, body: ReceiptRequest):
     if saved is not None:
         return expense_data(saved)
 
-    receipt = read_receipt(body.text)
-    spent_on = receipt.spent_on or body.today
-    if not receipt.is_clear or receipt.amount is None or spent_on - body.today > timedelta(days=1):
+    receipt = receipt_for_today(read_receipt(body.text), body.today)
+    if not receipt.is_clear or receipt.amount is None:
         return JSONResponse(
             {"error": {
                 "code": "amount_not_found",
@@ -188,7 +207,7 @@ def save_receipt(db: Session, user_id: int, body: ReceiptRequest):
                 Expense.user_id == user_id,
                 Expense.amount == receipt.amount,
                 Expense.merchant == receipt.merchant,
-                Expense.spent_on == spent_on,
+                Expense.spent_on == receipt.spent_on,
             )
             .order_by(Expense.created_at.desc(), Expense.id.desc())
             .limit(1)
@@ -214,7 +233,7 @@ def save_receipt(db: Session, user_id: int, body: ReceiptRequest):
         request_id=body.request_id,
         amount=receipt.amount,
         merchant=receipt.merchant,
-        spent_on=spent_on,
+        spent_on=receipt.spent_on,
         source="receipt",
     )
     return insert_expense(db, expense, previous)

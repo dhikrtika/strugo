@@ -127,7 +127,10 @@ def list_expenses(db: Session, user_id: int, first: date):
         .where(expenses_in_month(user_id, first))
         .order_by(Expense.spent_on.desc(), Expense.created_at.desc(), Expense.id.desc())
     )
-    return {"expenses": [expense_data(row) for row in rows]}
+    result = {"expenses": [expense_data(row) for row in rows]}
+    # Do not hold a connection while a slow client reads a long list.
+    db.close()
+    return result
 
 
 def save_budget(db: Session, user_id: int, month: str, amount: int):
@@ -157,6 +160,7 @@ def monthly_summary(db: Session, user_id: int, month: str):
 
 
 def update_expense(db: Session, expense: Expense, changes: ExpenseChanges):
+    db.add(expense)
     for field, value in changes.items():
         setattr(expense, field, value)
     db.commit()

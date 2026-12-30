@@ -97,6 +97,8 @@ def get_current_user(
             LoginSession.expires_at > utc_now(),
         )
     )
+    # Return the connection now. Requests waiting for a thread must not hold one.
+    db.close()
     if user is None:
         raise HTTPException(401, headers={"WWW-Authenticate": "Bearer"})
     return user

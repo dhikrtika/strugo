@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
@@ -259,7 +260,11 @@ async def edit_expense(
         return invalid_body(exc)
     if not changes:
         return error_response("validation_error")
-    return await run_in_threadpool(update_expense, db, expense, changes)
+    try:
+        return await run_in_threadpool(update_expense, db, expense, changes)
+    except (StaleDataError, ObjectDeletedError):
+        # DELETE can win before the update or before the post-commit refresh.
+        raise HTTPException(404) from None
 
 
 @app.delete("/v1/expenses/{id}", status_code=204)

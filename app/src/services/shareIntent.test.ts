@@ -98,4 +98,88 @@ describe('shareIntent helpers', () => {
     );
     expect(getShareIntentFingerprint(null)).toBe('');
   });
+
+  it('percent-encodes raw Android filePath URIs once (including literal %20 filenames) without double-encoding already-encoded URIs', () => {
+    const literalPercentAndroidIntent: ShareIntent = {
+      type: 'media',
+      text: null,
+      webUrl: null,
+      files: [
+        {
+          path: 'file:///data/user/0/com.strugo.app/cache/struk%201.jpg',
+          mimeType: 'image/jpeg',
+          fileName: 'struk%201.jpg',
+          size: 4096,
+          width: 1080,
+          height: 1920,
+          duration: null,
+        },
+      ],
+    };
+
+    expect(extractSharedImage(literalPercentAndroidIntent)).toEqual({
+      uri: 'file:///data/user/0/com.strugo.app/cache/struk%25201.jpg',
+      mimeType: 'image/jpeg',
+      fileName: 'struk%201.jpg',
+    });
+    expect(extractAllSharedFileUris(literalPercentAndroidIntent)).toEqual([
+      'file:///data/user/0/com.strugo.app/cache/struk%25201.jpg',
+    ]);
+
+    const spaceAndroidIntent: ShareIntent = {
+      type: 'media',
+      text: null,
+      webUrl: null,
+      files: [
+        {
+          path: 'file:///data/user/0/com.strugo.app/cache/struk 1.jpg',
+          mimeType: 'image/jpeg',
+          fileName: 'struk 1.jpg',
+          size: 4096,
+          width: 1080,
+          height: 1920,
+          duration: null,
+        },
+      ],
+    };
+
+    expect(extractSharedImage(spaceAndroidIntent)?.uri).toBe(
+      'file:///data/user/0/com.strugo.app/cache/struk%201.jpg'
+    );
+    expect(extractAllSharedFileUris(spaceAndroidIntent)).toEqual([
+      'file:///data/user/0/com.strugo.app/cache/struk%201.jpg',
+    ]);
+
+    // Already percent-encoded URIs (e.g. iOS URL.absoluteString) must NOT be double-encoded.
+    const alreadyEncodedIntent: ShareIntent = {
+      type: 'media',
+      text: null,
+      webUrl: null,
+      files: [
+        {
+          path: 'file:///var/mobile/cache/struk%201.jpg',
+          mimeType: 'image/jpeg',
+          fileName: 'struk 1.jpg',
+          size: 4096,
+          width: 1080,
+          height: 1920,
+          duration: null,
+        },
+        {
+          path: 'file:///var/mobile/cache/struk%25201.jpg',
+          mimeType: 'image/jpeg',
+          fileName: 'struk%201.jpg',
+          size: 4096,
+          width: 1080,
+          height: 1920,
+          duration: null,
+        },
+      ],
+    };
+
+    expect(extractAllSharedFileUris(alreadyEncodedIntent)).toEqual([
+      'file:///var/mobile/cache/struk%201.jpg',
+      'file:///var/mobile/cache/struk%25201.jpg',
+    ]);
+  });
 });

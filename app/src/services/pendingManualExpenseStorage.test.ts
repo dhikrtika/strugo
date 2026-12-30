@@ -197,4 +197,147 @@ describe('pendingManualExpenseStorage', () => {
     await expect(clearPromise).resolves.toBe(true);
     await expect(loadPromise).resolves.toEqual({ ok: true, payload: null });
   });
+
+  it('does not block a retry load behind an earlier hung getItemAsync and prevents stale late reads from wiping storage', async () => {
+    const keyA = await derivePendingExpenseAccountKey(SAMPLE_TOKEN_A);
+    const keyB = await derivePendingExpenseAccountKey(SAMPLE_TOKEN_B);
+    const validRaw = JSON.stringify({
+      accountKey: keyA,
+      payload: SAMPLE_PAYLOAD,
+    });
+
+    const hungReadGate1: {
+      resolve: ((value: string | null) => void) | null;
+    } = { resolve: null };
+    const hungReadGate2: {
+      resolve: ((value: string | null) => void) | null;
+    } = { resolve: null };
+    let storedValue: string | null = validRaw;
+    let readCallCount = 0;
+
+    const store: SecureStoreAdapter = {
+      WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
+      getItemAsync: jest.fn(() => {
+        readCallCount += 1;
+        if (readCallCount === 1) {
+          return new Promise<string | null>((resolve) => {
+            hungReadGate1.resolve = resolve;
+          });
+        }
+        if (readCallCount === 3) {
+          return new Promise<string | null>((resolve) => {
+            hungReadGate2.resolve = resolve;
+          });
+        }
+        return Promise.resolve(storedValue);
+      }),
+      setItemAsync: jest.fn(async (_key, value) => {
+        storedValue = value;
+      }),
+      deleteItemAsync: jest.fn(async () => {
+        storedValue = null;
+      }),
+    };
+
+    const storage = createPendingManualExpenseStorage(store);
+
+    // First load hangs forever on getItemAsync.
+    const abortController1 = new AbortController();
+    const hungLoad1 = storage.load(keyA, { signal: abortController1.signal });
+    await Promise.resolve();
+    expect(store.getItemAsync).toHaveBeenCalledTimes(1);
+
+    // Second load MUST invoke getItemAsync immediately without waiting behind hungLoad1.
+    abortController1.abort();
+    const retryLoad = storage.load(keyA);
+    await expect(retryLoad).resolves.toEqual({
+      ok: true,
+      payload: SAMPLE_PAYLOAD,
+    });
+    expect(store.getItemAsync).toHaveBeenCalledTimes(2);
+
+    // If hungLoad1 later resolves with corrupted JSON, it MUST NOT wipe storage.
+    hungReadGate1.resolve?.('{corrupt-json');
+    await hungLoad1;
+    expect(store.deleteItemAsync).not.toHaveBeenCalled();
+    expect(store.setItemAsync).not.toHaveBeenCalled();
+    expect(storedValue).toBe(validRaw);
+
+    // Third load hangs without AbortSignal, then a newer load supersedes it;
+    // when the stale third load later resolves with a foreign account record, it MUST NOT wipe storage.
+    const hungLoad2 = storage.load(keyA);
+    await Promise.resolve();
+    expect(store.getItemAsync).toHaveBeenCalledTimes(3);
+
+    await expect(storage.load(keyA)).resolves.toEqual({
+      ok: true,
+      payload: SAMPLE_PAYLOAD,
+    });
+    expect(store.getItemAsync).toHaveBeenCalledTimes(4);
+
+    hungReadGate2.resolve?.(
+      JSON.stringify({ accountKey: keyB, payload: SAMPLE_PAYLOAD })
+    );
+    await hungLoad2;
+    expect(store.deleteItemAsync).not.toHaveBeenCalled();
+    expect(store.setItemAsync).not.toHaveBeenCalled();
+    expect(storedValue).toBe(validRaw);
+  });
+
+  it('does not allow queued corrupt-data cleanup (clearIfUnchanged) to run after a concurrent save() is scheduled', async () => {
+    const keyA = await derivePendingExpenseAccountKey(SAMPLE_TOKEN_A);
+    const freshPayload: CreateManualExpensePayload = {
+      request_id: '9b1d4e70-2a3c-4f88-9c12-7e6d5c4b3a21',
+      amount: 42000,
+      merchant: 'Kantin Teknik',
+      spent_on: '2026-12-30',
+    };
+
+    const corruptReadGate: {
+      resolve: ((value: string | null) => void) | null;
+    } = { resolve: null };
+    let storedValue: string | null = '{corrupt';
+    let readCount = 0;
+
+    const store: SecureStoreAdapter = {
+      WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
+      getItemAsync: jest.fn(() => {
+        readCount += 1;
+        if (readCount === 1) {
+          return new Promise<string | null>((resolve) => {
+            corruptReadGate.resolve = resolve;
+          });
+        }
+        return Promise.resolve(storedValue);
+      }),
+      setItemAsync: jest.fn(async (_key, value) => {
+        storedValue = value;
+      }),
+      deleteItemAsync: jest.fn(async () => {
+        storedValue = null;
+      }),
+    };
+
+    const storage = createPendingManualExpenseStorage(store);
+
+    // Start load(); wait until getItemAsync has been invoked.
+    const loadPromise = storage.load(keyA);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.getItemAsync).toHaveBeenCalledTimes(1);
+
+    // Resolve getItemAsync with corrupt JSON so load() queues clearIfUnchanged onto writeQueue,
+    // then schedule save(freshPayload) BEFORE clearIfUnchanged's queued callback executes.
+    corruptReadGate.resolve?.('{corrupt');
+    await Promise.resolve();
+    const savePromise = storage.save(keyA, freshPayload);
+
+    await Promise.all([loadPromise, savePromise]);
+
+    expect(store.deleteItemAsync).not.toHaveBeenCalled();
+    expect(await storage.load(keyA)).toEqual({
+      ok: true,
+      payload: freshPayload,
+    });
+  });
 });

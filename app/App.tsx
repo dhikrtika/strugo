@@ -35,10 +35,14 @@ import {
   type PendingManualExpenseStorage,
 } from './src/services/pendingManualExpenseStorage';
 import {
+  areSameLocalFileUri,
+  cleanupOrphanedQueuedReceiptImages,
   deleteCachedReceiptImage,
   isolateCachedReceiptImage,
   type CachedReceiptCleanup,
   type CachedReceiptIsolator,
+  type OrphanedQueuedReceiptCleanup,
+  type ReceiptCacheStorage,
 } from './src/services/receiptCache';
 import { type AuthSession } from './src/services/sessionStorage';
 import {
@@ -65,6 +69,9 @@ const QUEUED_RECEIPT_ERROR_NOTICE =
   'Gagal menerima struk baru. Struk sebelumnya tetap antre dan akan diproses setelah form selesai.';
 const DEFAULT_PENDING_HYDRATION_ERROR_MESSAGE =
   'Gagal membaca catatan manual yang tersimpan di HP. Coba lagi untuk memastikan tidak ada data ganda.';
+const DEFAULT_PENDING_HYDRATION_TIMEOUT_ERROR_MESSAGE =
+  'Pemeriksaan catatan tertunda terlalu lama. Coba lagi untuk memastikan tidak ada data ganda.';
+const DEFAULT_PENDING_STORAGE_LOAD_TIMEOUT_MS = 5_000;
 
 type ManualExpenseModalState =
   | { readonly open: false }
@@ -129,9 +136,12 @@ export interface AppProps {
   readonly createManualExpenseApi?: typeof createManualExpense;
   readonly cleanupCachedImage?: CachedReceiptCleanup;
   readonly isolateCachedImage?: CachedReceiptIsolator;
+  readonly cleanupOrphanedQueuedImages?: OrphanedQueuedReceiptCleanup;
+  readonly receiptCacheStorage?: ReceiptCacheStorage;
   readonly createRequestId?: () => string;
   readonly getTodayLocalDate?: () => string;
   readonly requestTimeoutMs?: number;
+  readonly pendingStorageLoadTimeoutMs?: number;
   readonly googleSignOutWaitTimeoutMs?: number;
   readonly onSessionExpired?: (
     message: string,
@@ -156,9 +166,12 @@ export function StrugoApp({
   createManualExpenseApi,
   cleanupCachedImage = deleteCachedReceiptImage,
   isolateCachedImage = isolateCachedReceiptImage,
+  cleanupOrphanedQueuedImages,
+  receiptCacheStorage,
   createRequestId,
   getTodayLocalDate,
   requestTimeoutMs,
+  pendingStorageLoadTimeoutMs = DEFAULT_PENDING_STORAGE_LOAD_TIMEOUT_MS,
   googleSignOutWaitTimeoutMs,
   onSessionExpired,
   onOpenManualInput,
@@ -251,7 +264,12 @@ export function StrugoApp({
   const manualExpenseOpenRef = useRef(false);
   const deferredShareRef = useRef<DeferredShareEvent | null>(null);
   const deferredShareGenRef = useRef(0);
+  const currentLaunchReceiptUrisRef = useRef<Set<string>>(new Set());
+  const hasRunStartupSweepRef = useRef(false);
   const pendingHydrationGenRef = useRef(0);
+  const pendingHydrationAbortControllerRef = useRef<AbortController | null>(
+    null
+  );
   const queuedManualOpenIntentRef = useRef<QueuedManualOpenIntent | null>(null);
   const pendingStorageStateRef = useRef<PendingStorageState>({
     status: 'loading',
@@ -278,6 +296,63 @@ export function StrugoApp({
       });
     }
   }, []);
+
+  const isCurrentLaunchReceiptUri = useCallback(
+    async (candidateUri: string): Promise<boolean> => {
+      for (const trackedUri of currentLaunchReceiptUrisRef.current) {
+        if (areSameLocalFileUri(trackedUri, candidateUri)) {
+          return true;
+        }
+      }
+
+      const deferred = deferredShareRef.current;
+      if (deferred?.kind === 'image') {
+        if (areSameLocalFileUri(deferred.originalUri, candidateUri)) {
+          return true;
+        }
+        const isolatedUri = await deferred.isolatedUriPromise;
+        if (areSameLocalFileUri(isolatedUri, candidateUri)) {
+          return true;
+        }
+      }
+
+      return false;
+    },
+    []
+  );
+
+  // Sweep orphaned strugo-queued-* cache files left over from prior crashes once on mount,
+  // without interfering with any receipt delivered on cold launch or queued during this launch.
+  useEffect(() => {
+    if (hasRunStartupSweepRef.current) {
+      return;
+    }
+    hasRunStartupSweepRef.current = true;
+
+    if (hasShareIntent) {
+      const initialSharedImage = extractSharedImage(shareIntent);
+      if (initialSharedImage) {
+        currentLaunchReceiptUrisRef.current.add(initialSharedImage.uri);
+      }
+      for (const fileUri of extractAllSharedFileUris(shareIntent)) {
+        currentLaunchReceiptUrisRef.current.add(fileUri);
+      }
+    }
+
+    if (cleanupOrphanedQueuedImages) {
+      void cleanupOrphanedQueuedImages();
+    } else {
+      void cleanupOrphanedQueuedReceiptImages(receiptCacheStorage, {
+        shouldSkipUri: isCurrentLaunchReceiptUri,
+      });
+    }
+  }, [
+    cleanupOrphanedQueuedImages,
+    hasShareIntent,
+    isCurrentLaunchReceiptUri,
+    receiptCacheStorage,
+    shareIntent,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -316,6 +391,8 @@ export function StrugoApp({
     (message: string, rejectedToken: string) => {
       const didExpireActiveSession = handleSessionExpired(rejectedToken);
       if (didExpireActiveSession) {
+        pendingHydrationAbortControllerRef.current?.abort();
+        pendingHydrationAbortControllerRef.current = null;
         pendingHydrationGenRef.current += 1;
         queuedManualOpenIntentRef.current = null;
         pendingStorageStateRef.current = { status: 'loading' };
@@ -418,6 +495,8 @@ export function StrugoApp({
     prevActiveTokenRef.current = activeToken;
 
     if (isSigningOut || authStatus !== 'signed_in' || switchedAwayFromAccount) {
+      pendingHydrationAbortControllerRef.current?.abort();
+      pendingHydrationAbortControllerRef.current = null;
       pendingHydrationGenRef.current += 1;
       queuedManualOpenIntentRef.current = null;
       pendingStorageStateRef.current = { status: 'loading' };
@@ -464,20 +543,61 @@ export function StrugoApp({
     const gen = pendingHydrationGenRef.current + 1;
     pendingHydrationGenRef.current = gen;
     pendingStorageStateRef.current = { status: 'loading' };
+    pendingHydrationAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    pendingHydrationAbortControllerRef.current = controller;
+
+    const resolvedTimeoutMs =
+      Number.isFinite(pendingStorageLoadTimeoutMs) &&
+      pendingStorageLoadTimeoutMs > 0
+        ? pendingStorageLoadTimeoutMs
+        : DEFAULT_PENDING_STORAGE_LOAD_TIMEOUT_MS;
 
     let cancelled = false;
+    const timeoutId = setTimeout(() => {
+      if (cancelled || gen !== pendingHydrationGenRef.current) {
+        return;
+      }
+
+      controller.abort();
+      pendingHydrationGenRef.current += 1;
+      queuedManualOpenIntentRef.current = null;
+      const timeoutErrorState: PendingStorageState = {
+        status: 'error',
+        message: DEFAULT_PENDING_HYDRATION_TIMEOUT_ERROR_MESSAGE,
+      };
+      pendingStorageStateRef.current = timeoutErrorState;
+      setPendingHydration({
+        hydrationKey: currentHydrationKey,
+        accountKey: '',
+        state: timeoutErrorState,
+      });
+    }, resolvedTimeoutMs);
+
     void (async () => {
       try {
         const derivedAccountKey =
           await derivePendingExpenseAccountKey(activeToken);
-        if (cancelled || gen !== pendingHydrationGenRef.current) {
+        if (
+          cancelled ||
+          controller.signal.aborted ||
+          gen !== pendingHydrationGenRef.current
+        ) {
           return;
         }
 
-        const result = await activePendingStorage.load(derivedAccountKey);
-        if (cancelled || gen !== pendingHydrationGenRef.current) {
+        const result = await activePendingStorage.load(derivedAccountKey, {
+          signal: controller.signal,
+        });
+        if (
+          cancelled ||
+          controller.signal.aborted ||
+          gen !== pendingHydrationGenRef.current
+        ) {
           return;
         }
+
+        clearTimeout(timeoutId);
 
         if (result.ok) {
           const readyState: PendingStorageState = {
@@ -513,6 +633,7 @@ export function StrugoApp({
         if (cancelled || gen !== pendingHydrationGenRef.current) {
           return;
         }
+        clearTimeout(timeoutId);
         const errorState: PendingStorageState = {
           status: 'error',
           message: DEFAULT_PENDING_HYDRATION_ERROR_MESSAGE,
@@ -529,6 +650,11 @@ export function StrugoApp({
 
     return () => {
       cancelled = true;
+      controller.abort();
+      if (pendingHydrationAbortControllerRef.current === controller) {
+        pendingHydrationAbortControllerRef.current = null;
+      }
+      clearTimeout(timeoutId);
     };
   }, [
     activePendingStorage,
@@ -537,6 +663,7 @@ export function StrugoApp({
     currentHydrationKey,
     isSigningOut,
     openManualFormFromResolvedPending,
+    pendingStorageLoadTimeoutMs,
   ]);
 
   useEffect(() => {
@@ -546,6 +673,13 @@ export function StrugoApp({
     }
 
     if (authStatus === 'hydrating') {
+      const pendingSharedImage = extractSharedImage(shareIntent);
+      if (pendingSharedImage) {
+        currentLaunchReceiptUrisRef.current.add(pendingSharedImage.uri);
+      }
+      for (const fileUri of extractAllSharedFileUris(shareIntent)) {
+        currentLaunchReceiptUrisRef.current.add(fileUri);
+      }
       return;
     }
 
@@ -605,9 +739,14 @@ export function StrugoApp({
             void cleanupCachedImageRef.current(fileUri);
           }
         }
+        currentLaunchReceiptUrisRef.current.add(sharedImage.uri);
         const isolatedUriPromise = isolateCachedImageRef
           .current(sharedImage.uri)
-          .catch(() => sharedImage.uri);
+          .catch(() => sharedImage.uri)
+          .then((isolatedUri) => {
+            currentLaunchReceiptUrisRef.current.add(isolatedUri);
+            return isolatedUri;
+          });
         deferredShareRef.current = {
           kind: 'image',
           originalUri: sharedImage.uri,
@@ -625,6 +764,7 @@ export function StrugoApp({
     setLastSavedManualExpense(null);
 
     if (sharedImage) {
+      currentLaunchReceiptUrisRef.current.add(sharedImage.uri);
       for (const fileUri of allSharedFileUris) {
         if (fileUri !== sharedImage.uri) {
           void cleanupCachedImageRef.current(fileUri);
@@ -699,6 +839,8 @@ export function StrugoApp({
   }, [signInWithGoogle]);
 
   const handleSignOut = useCallback(() => {
+    pendingHydrationAbortControllerRef.current?.abort();
+    pendingHydrationAbortControllerRef.current = null;
     pendingHydrationGenRef.current += 1;
     queuedManualOpenIntentRef.current = null;
     pendingStorageStateRef.current = { status: 'loading' };
@@ -718,6 +860,8 @@ export function StrugoApp({
   }, [retryClearStoredSession]);
 
   const handleRetryLoadPendingManualExpense = useCallback(() => {
+    pendingHydrationAbortControllerRef.current?.abort();
+    pendingHydrationAbortControllerRef.current = null;
     pendingStorageStateRef.current = { status: 'loading' };
     setPendingLoadAttempt((prev) => prev + 1);
   }, []);
@@ -758,7 +902,7 @@ export function StrugoApp({
   }, [openManualFormFromResolvedPending]);
 
   const handleOpenManualFromFallback = useCallback(
-    (_reason: ManualFallbackReason, message?: string) => {
+    (_reason: ManualFallbackReason, message?: string): boolean => {
       const bannerMessage =
         message?.trim() || DEFAULT_FALLBACK_BANNER_MESSAGE;
       const currentState = pendingStorageStateRef.current;
@@ -768,20 +912,26 @@ export function StrugoApp({
           source: 'receipt_fallback',
           fallbackBannerMessage: bannerMessage,
         };
-        return;
+        return false;
       }
 
       if (currentState.status === 'error') {
-        return;
+        return false;
       }
 
       openManualFormFromResolvedPending(currentState.pending, {
         source: 'receipt_fallback',
         fallbackBannerMessage: bannerMessage,
       });
+      return true;
     },
     [openManualFormFromResolvedPending]
   );
+
+  const handleDismissReceipt = useCallback(() => {
+    queuedManualOpenIntentRef.current = null;
+    resetReceiptFlow();
+  }, [resetReceiptFlow]);
 
   const handleManualExpenseSaved = useCallback(
     (expense: ManualExpenseRecord) => {
@@ -858,6 +1008,7 @@ export function StrugoApp({
         ) : (
           <HomeScreen
             envResult={envResult}
+            isPendingStorageLoading={pendingStorageState.status === 'loading'}
             isSigningOut={isSigningOut}
             lastSavedManualExpense={lastSavedManualExpense}
             onCancelDuplicate={(flowId) => {
@@ -867,7 +1018,7 @@ export function StrugoApp({
               void confirmDuplicate(flowId);
             }}
             onDismissManualSaved={handleDismissManualSaved}
-            onDismissReceipt={resetReceiptFlow}
+            onDismissReceipt={handleDismissReceipt}
             onManualInputPress={handleOpenManualFromFallback}
             onOpenManualExpense={handleOpenManualExpense}
             onResumePendingManualExpense={handleOpenManualExpense}

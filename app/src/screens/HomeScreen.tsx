@@ -38,6 +38,7 @@ interface HomeScreenProps {
   readonly receiptState?: ReceiptFlowState;
   readonly pendingManualExpense?: CreateManualExpensePayload | null;
   readonly pendingStorageError?: string | null;
+  readonly isPendingStorageLoading?: boolean;
   readonly lastSavedManualExpense?: ManualExpenseRecord | null;
   readonly isSigningOut?: boolean;
   readonly onSignOut?: () => void;
@@ -48,7 +49,7 @@ interface HomeScreenProps {
   readonly onManualInputPress?: (
     reason: ManualFallbackReason,
     message?: string
-  ) => void;
+  ) => boolean;
   readonly onOpenManualExpense?: () => void;
   readonly onResumePendingManualExpense?: () => void;
   readonly onRetryLoadPendingManualExpense?: () => void;
@@ -62,6 +63,7 @@ export function HomeScreen({
   receiptState = { status: 'idle' },
   pendingManualExpense = null,
   pendingStorageError = null,
+  isPendingStorageLoading = false,
   lastSavedManualExpense = null,
   isSigningOut = false,
   onSignOut,
@@ -84,10 +86,12 @@ export function HomeScreen({
   };
 
   const hasPendingOrStorageWarning =
-    pendingManualExpense !== null || pendingStorageError !== null;
+    isPendingStorageLoading ||
+    pendingManualExpense !== null ||
+    pendingStorageError !== null;
 
   const hasPrimaryCardVisible =
-    hasPendingOrStorageWarning &&
+    (pendingManualExpense !== null || pendingStorageError !== null) &&
     !isLogoutConfirmVisible &&
     receiptState.status === 'idle';
 
@@ -190,16 +194,6 @@ export function HomeScreen({
               </Pressable>
             </View>
           </View>
-        ) : receiptState.status !== 'idle' ? (
-          <ReceiptShareView
-            state={receiptState}
-            isSubmitting={receiptState.status === 'submitting'}
-            onConfirmDuplicate={onConfirmDuplicate}
-            onCancelDuplicate={onCancelDuplicate}
-            onRetry={onRetryReceipt}
-            onDismiss={onDismissReceipt}
-            onManualInputPress={onManualInputPress}
-          />
         ) : (
           <>
             {pendingStorageError ? (
@@ -222,6 +216,7 @@ export function HomeScreen({
                 </View>
 
                 <Pressable
+                  accessibilityLabel="Coba lagi muat catatan tertunda"
                   accessibilityRole="button"
                   onPress={onRetryLoadPendingManualExpense}
                   style={({ pressed }) => [
@@ -235,167 +230,198 @@ export function HomeScreen({
                   <Text style={styles.primaryButtonText}>Coba lagi</Text>
                 </Pressable>
               </View>
-            ) : pendingManualExpense ? (
-              <View
-                style={styles.pendingManualCard}
-                testID="home-pending-manual-card"
-              >
-                <View style={styles.pendingCardInner}>
-                  <View style={styles.pillWarning}>
-                    <View style={styles.warningDot} />
-                    <Text style={styles.pillWarningText}>Menunggu dikirim</Text>
-                  </View>
+            ) : null}
 
-                  <Text
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.75}
-                    numberOfLines={1}
-                    style={styles.savedAmount}
-                    testID="home-pending-manual-amount"
+            {receiptState.status !== 'idle' ? (
+              <ReceiptShareView
+                state={receiptState}
+                isSubmitting={receiptState.status === 'submitting'}
+                manualInputDisabled={pendingStorageError !== null}
+                onConfirmDuplicate={onConfirmDuplicate}
+                onCancelDuplicate={onCancelDuplicate}
+                onRetry={onRetryReceipt}
+                onDismiss={onDismissReceipt}
+                onManualInputPress={onManualInputPress}
+              />
+            ) : (
+              <>
+                {!pendingStorageError && pendingManualExpense ? (
+                  <View
+                    style={styles.pendingManualCard}
+                    testID="home-pending-manual-card"
                   >
-                    {formatRupiah(pendingManualExpense.amount)}
-                  </Text>
+                    <View style={styles.pendingCardInner}>
+                      <View style={styles.pillWarning}>
+                        <View style={styles.warningDot} />
+                        <Text style={styles.pillWarningText}>
+                          Menunggu dikirim
+                        </Text>
+                      </View>
 
-                  <View style={styles.savedDetailList}>
-                    <View style={styles.savedDetailRow}>
-                      <Text style={styles.savedRowLabel}>Toko</Text>
                       <Text
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.75}
                         numberOfLines={1}
-                        style={styles.savedRowValue}
-                        testID="home-pending-manual-merchant"
+                        style={styles.savedAmount}
+                        testID="home-pending-manual-amount"
                       >
-                        {pendingManualExpense.merchant}
+                        {formatRupiah(pendingManualExpense.amount)}
+                      </Text>
+
+                      <View style={styles.savedDetailList}>
+                        <View style={styles.savedDetailRow}>
+                          <Text style={styles.savedRowLabel}>Toko</Text>
+                          <Text
+                            numberOfLines={1}
+                            style={styles.savedRowValue}
+                            testID="home-pending-manual-merchant"
+                          >
+                            {pendingManualExpense.merchant}
+                          </Text>
+                        </View>
+
+                        <View style={styles.hairlineDivider} />
+
+                        <View style={styles.savedDetailRow}>
+                          <Text style={styles.savedRowLabel}>Tanggal</Text>
+                          <Text
+                            style={styles.savedRowDate}
+                            testID="home-pending-manual-date"
+                          >
+                            {formatIndonesianDate(pendingManualExpense.spent_on)}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <Text style={styles.pendingDescription}>
+                        Catatan ini belum pasti tersimpan ke server. Lanjutkan
+                        agar tidak terjadi data ganda.
                       </Text>
                     </View>
 
-                    <View style={styles.hairlineDivider} />
-
-                    <View style={styles.savedDetailRow}>
-                      <Text style={styles.savedRowLabel}>Tanggal</Text>
-                      <Text
-                        style={styles.savedRowDate}
-                        testID="home-pending-manual-date"
-                      >
-                        {formatIndonesianDate(pendingManualExpense.spent_on)}
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={
+                        onResumePendingManualExpense ?? onOpenManualExpense
+                      }
+                      style={({ pressed }) => [
+                        styles.buttonBase,
+                        pressed
+                          ? styles.primaryButtonPressed
+                          : styles.primaryButton,
+                      ]}
+                      testID="home-resume-pending-manual-button"
+                    >
+                      <Text style={styles.primaryButtonText}>
+                        Lanjutkan simpan
                       </Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+
+                {lastSavedManualExpense ? (
+                  <View
+                    style={styles.savedManualCard}
+                    testID="manual-expense-saved-card"
+                  >
+                    <View style={styles.savedHeaderRow}>
+                      <View style={styles.pillHealthy}>
+                        <View style={styles.healthyDot} />
+                        <Text style={styles.pillHealthyText}>Tersimpan</Text>
+                      </View>
+
+                      {onDismissManualSaved ? (
+                        <Pressable
+                          accessibilityLabel="Tutup ringkasan tersimpan"
+                          accessibilityRole="button"
+                          onPress={onDismissManualSaved}
+                          style={({ pressed }) => [
+                            styles.dismissButton,
+                            pressed ? styles.dismissButtonPressed : undefined,
+                          ]}
+                          testID="manual-saved-dismiss-button"
+                        >
+                          <Text style={styles.dismissButtonText}>Tutup</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+
+                    <Text style={styles.savedTitle}>Pengeluaran tercatat</Text>
+
+                    <Text
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.75}
+                      numberOfLines={1}
+                      style={styles.savedAmount}
+                      testID="manual-saved-amount"
+                    >
+                      {formatRupiah(lastSavedManualExpense.amount)}
+                    </Text>
+
+                    <View style={styles.savedDetailList}>
+                      <View style={styles.savedDetailRow}>
+                        <Text style={styles.savedRowLabel}>Toko</Text>
+                        <Text
+                          numberOfLines={1}
+                          style={styles.savedRowValue}
+                          testID="manual-saved-merchant"
+                        >
+                          {lastSavedManualExpense.merchant}
+                        </Text>
+                      </View>
+
+                      <View style={styles.hairlineDivider} />
+
+                      <View style={styles.savedDetailRow}>
+                        <Text style={styles.savedRowLabel}>Tanggal</Text>
+                        <Text
+                          style={styles.savedRowDate}
+                          testID="manual-saved-date"
+                        >
+                          {formatIndonesianDate(
+                            lastSavedManualExpense.spent_on
+                          )}
+                        </Text>
+                      </View>
                     </View>
                   </View>
+                ) : null}
 
-                  <Text style={styles.pendingDescription}>
-                    Catatan ini belum pasti tersimpan ke server. Lanjutkan agar
-                    tidak terjadi data ganda.
+                <View
+                  style={[
+                    styles.card,
+                    envResult.ok ? styles.cardReady : styles.cardError,
+                  ]}
+                >
+                  <Text
+                    style={
+                      envResult.ok ? styles.cardLabel : styles.cardErrorLabel
+                    }
+                  >
+                    {envResult.ok
+                      ? 'Alamat server'
+                      : 'Konfigurasi belum lengkap'}
+                  </Text>
+                  <Text
+                    style={
+                      envResult.ok ? styles.cardValue : styles.cardErrorText
+                    }
+                    testID="api-url-status"
+                  >
+                    {envResult.ok ? envResult.env.apiUrl : envResult.error}
                   </Text>
                 </View>
 
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={onResumePendingManualExpense ?? onOpenManualExpense}
-                  style={({ pressed }) => [
-                    styles.buttonBase,
-                    pressed
-                      ? styles.primaryButtonPressed
-                      : styles.primaryButton,
-                  ]}
-                  testID="home-resume-pending-manual-button"
-                >
-                  <Text style={styles.primaryButtonText}>Lanjutkan simpan</Text>
-                </Pressable>
-              </View>
-            ) : null}
-
-            {lastSavedManualExpense ? (
-              <View
-                style={styles.savedManualCard}
-                testID="manual-expense-saved-card"
-              >
-                <View style={styles.savedHeaderRow}>
-                  <View style={styles.pillHealthy}>
-                    <View style={styles.healthyDot} />
-                    <Text style={styles.pillHealthyText}>Tersimpan</Text>
-                  </View>
-
-                  {onDismissManualSaved ? (
-                    <Pressable
-                      accessibilityLabel="Tutup ringkasan tersimpan"
-                      accessibilityRole="button"
-                      onPress={onDismissManualSaved}
-                      style={({ pressed }) => [
-                        styles.dismissButton,
-                        pressed ? styles.dismissButtonPressed : undefined,
-                      ]}
-                      testID="manual-saved-dismiss-button"
-                    >
-                      <Text style={styles.dismissButtonText}>Tutup</Text>
-                    </Pressable>
-                  ) : null}
+                <View style={[styles.card, styles.cardReady, styles.guideCard]}>
+                  <Text style={styles.cardLabel}>Bagikan struk QRIS</Text>
+                  <Text style={styles.guideText}>
+                    Pilih Bagikan pada gambar struk pembayaran di HP lalu pilih
+                    Strugo. Gambar struk tetap di HP kamu dan tidak pernah
+                    dikirim ke server.
+                  </Text>
                 </View>
-
-                <Text style={styles.savedTitle}>Pengeluaran tercatat</Text>
-
-                <Text
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.75}
-                  numberOfLines={1}
-                  style={styles.savedAmount}
-                  testID="manual-saved-amount"
-                >
-                  {formatRupiah(lastSavedManualExpense.amount)}
-                </Text>
-
-                <View style={styles.savedDetailList}>
-                  <View style={styles.savedDetailRow}>
-                    <Text style={styles.savedRowLabel}>Toko</Text>
-                    <Text
-                      numberOfLines={1}
-                      style={styles.savedRowValue}
-                      testID="manual-saved-merchant"
-                    >
-                      {lastSavedManualExpense.merchant}
-                    </Text>
-                  </View>
-
-                  <View style={styles.hairlineDivider} />
-
-                  <View style={styles.savedDetailRow}>
-                    <Text style={styles.savedRowLabel}>Tanggal</Text>
-                    <Text
-                      style={styles.savedRowDate}
-                      testID="manual-saved-date"
-                    >
-                      {formatIndonesianDate(lastSavedManualExpense.spent_on)}
-                    </Text>
-                  </View>
-                </View>
-              </View>
-            ) : null}
-
-            <View
-              style={[
-                styles.card,
-                envResult.ok ? styles.cardReady : styles.cardError,
-              ]}
-            >
-              <Text
-                style={envResult.ok ? styles.cardLabel : styles.cardErrorLabel}
-              >
-                {envResult.ok ? 'Alamat server' : 'Konfigurasi belum lengkap'}
-              </Text>
-              <Text
-                style={envResult.ok ? styles.cardValue : styles.cardErrorText}
-                testID="api-url-status"
-              >
-                {envResult.ok ? envResult.env.apiUrl : envResult.error}
-              </Text>
-            </View>
-
-            <View style={[styles.card, styles.cardReady, styles.guideCard]}>
-              <Text style={styles.cardLabel}>Bagikan struk QRIS</Text>
-              <Text style={styles.guideText}>
-                Pilih Bagikan pada gambar struk pembayaran di HP lalu pilih
-                Strugo. Gambar struk tetap di HP kamu dan tidak pernah dikirim
-                ke server.
-              </Text>
-            </View>
+              </>
+            )}
           </>
         )}
       </ScrollView>

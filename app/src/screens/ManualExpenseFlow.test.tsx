@@ -20,9 +20,11 @@ import {
 } from '../services/expenseApi';
 import {
   createPendingManualExpenseStorage,
+  derivePendingExpenseAccountKey,
   type PendingManualExpenseLoadResult,
   type PendingManualExpenseStorage,
 } from '../services/pendingManualExpenseStorage';
+import { type ReceiptCacheStorage } from '../services/receiptCache';
 import {
   type SecureStoreAdapter,
   type SecureStoreWriteOptions,
@@ -1473,7 +1475,7 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
   });
 
   it('prevents rapid double-taps on ReceiptShareView Isi manual from calling onManualInputPress twice', async () => {
-    const onManualInputPress = jest.fn();
+    const onManualInputPress = jest.fn(() => true);
 
     await render(
       <ReceiptShareView
@@ -2339,5 +2341,758 @@ describe('Manual Expense Input Flow (Issue #12)', () => {
       expect(screen.getByTestId('manual-expense-fallback-banner')).toBeTruthy();
     });
     expect(screen.getByTestId('manual-amount-input').props.value).toBe('');
+  });
+
+  it('shows the pending-storage error card alongside receipt fallback, disables Isi manual without permanently locking it, and opens ManualExpenseScreen after Coba lagi recovers', async () => {
+    let shouldFailRead = true;
+    const flakyStorage: PendingManualExpenseStorage = {
+      load: jest.fn(async (): Promise<PendingManualExpenseLoadResult> => {
+        if (shouldFailRead) {
+          shouldFailRead = false;
+          return {
+            ok: false,
+            message:
+              'Gagal membaca catatan manual yang tersimpan di HP. Coba lagi untuk memastikan tidak ada data ganda.',
+          };
+        }
+        return { ok: true, payload: null };
+      }),
+      save: jest.fn().mockResolvedValue(undefined),
+      clear: jest.fn().mockResolvedValue(true),
+    };
+
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(FAKE_IMAGE_URI),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        extractText={jest.fn().mockResolvedValue('   ')}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={flakyStorage}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-manual-fallback')).toBeTruthy();
+      expect(
+        screen.getByTestId('home-pending-storage-error-card')
+      ).toBeTruthy();
+    });
+
+    mockShareState = {
+      ...mockShareState,
+      hasShareIntent: false,
+      shareIntent: EMPTY_SHARE_INTENT,
+    };
+
+    const manualButton = screen.getByTestId('manual-fallback-open-button');
+    expect(manualButton.props.accessibilityState.disabled).toBe(true);
+
+    // Pressing disabled/blocked Isi manual must neither open the form nor lock the button.
+    await fireEvent.press(manualButton);
+    expect(screen.queryByTestId('manual-expense-screen')).toBeNull();
+
+    // Recover storage via Coba lagi -> error card disappears and Isi manual works on the SAME receipt.
+    await fireEvent.press(
+      screen.getByTestId('home-pending-storage-retry-button')
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('home-pending-storage-error-card')
+      ).toBeNull();
+    });
+    expect(
+      screen.getByTestId('manual-fallback-open-button').props.accessibilityState
+        .disabled
+    ).toBe(false);
+
+    await fireEvent.press(screen.getByTestId('manual-fallback-open-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('manual-expense-screen')).toBeTruthy();
+    });
+    expect(screen.getByTestId('manual-expense-fallback-banner')).toBeTruthy();
+  });
+
+  it('does not lock ReceiptShareView Isi manual when onManualInputPress returns false', async () => {
+    const onManualInputPress = jest
+      .fn<boolean, [string, string | undefined]>()
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+
+    await render(
+      <ReceiptShareView
+        onCancelDuplicate={jest.fn()}
+        onConfirmDuplicate={jest.fn()}
+        onDismiss={jest.fn()}
+        onManualInputPress={onManualInputPress}
+        onRetry={jest.fn()}
+        state={{
+          status: 'manual_fallback',
+          flowId: 11,
+          reason: 'amount_not_found',
+          message: 'Nominal tidak terbaca. Isi sendiri, ya.',
+        }}
+      />
+    );
+
+    const button = screen.getByTestId('manual-fallback-open-button');
+    await fireEvent.press(button);
+    await fireEvent.press(button);
+    await fireEvent.press(button);
+
+    expect(onManualInputPress).toHaveBeenCalledTimes(2);
+  });
+
+  it('times out hanging pending-storage hydration after 5 seconds, ignores late resolution, and recovers on Coba lagi', async () => {
+    jest.useFakeTimers({
+      doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+    });
+
+    const persistedPending: CreateManualExpensePayload = {
+      request_id: FAKE_REQUEST_ID_1,
+      amount: 25000,
+      merchant: 'Fotokopi Kampus',
+      spent_on: '2026-12-29',
+    };
+
+    let resolveFirstLoad:
+      | ((result: PendingManualExpenseLoadResult) => void)
+      | null = null;
+    let loadAttempt = 0;
+
+    const hangingStorage: PendingManualExpenseStorage = {
+      load: jest.fn(() => {
+        loadAttempt += 1;
+        if (loadAttempt === 1) {
+          return new Promise<PendingManualExpenseLoadResult>((resolve) => {
+            resolveFirstLoad = resolve;
+          });
+        }
+        return Promise.resolve({ ok: true, payload: persistedPending });
+      }),
+      save: jest.fn().mockResolvedValue(undefined),
+      clear: jest.fn().mockResolvedValue(true),
+    };
+
+    const app = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={hangingStorage}
+      />
+    );
+
+    await waitFor(() => {
+      expect(hangingStorage.load).toHaveBeenCalledTimes(1);
+    });
+
+    // Queue a manual open while loading; timeout must clear it so late resolution cannot open it.
+    await fireEvent.press(screen.getByTestId('home-manual-expense-fab'));
+    expect(screen.queryByTestId('manual-expense-screen')).toBeNull();
+
+    await act(async () => {
+      jest.advanceTimersByTime(4_999);
+    });
+    expect(screen.queryByTestId('home-pending-storage-error-card')).toBeNull();
+
+    await act(async () => {
+      jest.advanceTimersByTime(1);
+    });
+
+    // Assert synchronously right at 5,000 ms (without waitFor advancing fake timers).
+    expect(
+      screen.getByTestId('home-pending-storage-error-card')
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        'Pemeriksaan catatan tertunda terlalu lama. Coba lagi untuk memastikan tidak ada data ganda.'
+      )
+    ).toBeTruthy();
+
+    // Late resolution from the timed-out first load must be completely ignored.
+    await act(async () => {
+      resolveFirstLoad?.({ ok: true, payload: null });
+    });
+    expect(screen.getByTestId('home-pending-storage-error-card')).toBeTruthy();
+    expect(screen.queryByTestId('manual-expense-screen')).toBeNull();
+
+    // Tapping Coba lagi runs a fresh load and recovers cleanly.
+    await fireEvent.press(
+      screen.getByTestId('home-pending-storage-retry-button')
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('home-pending-manual-card')).toBeTruthy();
+    });
+    expect(screen.getByTestId('home-pending-manual-amount')).toHaveTextContent(
+      'Rp25.000'
+    );
+
+    await app.unmount();
+  });
+
+  it('invokes cleanupOrphanedQueuedImages once on app startup', async () => {
+    const cleanupOrphanedMock = jest.fn().mockResolvedValue(2);
+
+    const app = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupOrphanedQueuedImages={cleanupOrphanedMock}
+        getTodayLocalDate={() => '2026-12-29'}
+      />
+    );
+
+    await waitFor(() => {
+      expect(cleanupOrphanedMock).toHaveBeenCalledTimes(1);
+    });
+
+    await app.rerender(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupOrphanedQueuedImages={cleanupOrphanedMock}
+        getTodayLocalDate={() => '2026-12-29'}
+      />
+    );
+    expect(cleanupOrphanedMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a queued manual-open intent when Tutup is pressed while pending storage is still loading', async () => {
+    let resolveLoad:
+      | ((result: PendingManualExpenseLoadResult) => void)
+      | null = null;
+    const slowStorage: PendingManualExpenseStorage = {
+      load: jest.fn(
+        () =>
+          new Promise<PendingManualExpenseLoadResult>((resolve) => {
+            resolveLoad = resolve;
+          })
+      ),
+      save: jest.fn().mockResolvedValue(undefined),
+      clear: jest.fn().mockResolvedValue(true),
+    };
+
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(FAKE_IMAGE_URI),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        extractText={jest.fn().mockResolvedValue('   ')}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={slowStorage}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-manual-fallback')).toBeTruthy();
+      expect(slowStorage.load).toHaveBeenCalledTimes(1);
+    });
+
+    mockShareState = {
+      ...mockShareState,
+      hasShareIntent: false,
+      shareIntent: EMPTY_SHARE_INTENT,
+    };
+
+    // Tap Isi manual while loading (queues intent), then tap Tutup to cancel.
+    await fireEvent.press(screen.getByTestId('manual-fallback-open-button'));
+    expect(screen.queryByTestId('manual-expense-screen')).toBeNull();
+
+    await fireEvent.press(screen.getByTestId('receipt-dismiss-button'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('receipt-manual-fallback')).toBeNull();
+    });
+
+    // Now storage hydration finishes -> ManualExpenseScreen MUST NOT open!
+    await act(async () => {
+      resolveLoad?.({ ok: true, payload: null });
+    });
+
+    expect(screen.queryByTestId('manual-expense-screen')).toBeNull();
+    expect(screen.getByTestId('home-screen')).toBeTruthy();
+  });
+
+  it('warns about pending manual saves in the logout confirmation sheet while storage hydration is still loading', async () => {
+    const neverResolvingStorage: PendingManualExpenseStorage = {
+      load: jest.fn(
+        () => new Promise<PendingManualExpenseLoadResult>(() => {})
+      ),
+      save: jest.fn().mockResolvedValue(undefined),
+      clear: jest.fn().mockResolvedValue(true),
+    };
+
+    const app = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={neverResolvingStorage}
+      />
+    );
+
+    await waitFor(() => {
+      expect(neverResolvingStorage.load).toHaveBeenCalledTimes(1);
+    });
+
+    await fireEvent.press(screen.getByTestId('logout-button'));
+    expect(screen.getByTestId('logout-confirm-sheet')).toBeTruthy();
+    expect(screen.getByTestId('logout-confirm-description')).toHaveTextContent(
+      /catatan manual yang belum pasti tersimpan/i
+    );
+
+    await app.unmount();
+  });
+
+  it('recovers via Coba lagi after the exact 5-second default timeout even when the real storage first getItemAsync hangs forever', async () => {
+    jest.useFakeTimers({
+      doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+    });
+
+    const keyA = await derivePendingExpenseAccountKey(FAKE_TOKEN_A);
+    const persistedPending: CreateManualExpensePayload = {
+      request_id: FAKE_REQUEST_ID_1,
+      amount: 25000,
+      merchant: 'Fotokopi Kampus',
+      spent_on: '2026-12-29',
+    };
+    const storedRaw = JSON.stringify({
+      accountKey: keyA,
+      payload: persistedPending,
+    });
+
+    let getItemCallCount = 0;
+    let resolveHungFirstGet: ((value: string | null) => void) | null = null;
+    const fakeStore: SecureStoreAdapter = {
+      WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
+      getItemAsync: jest.fn(() => {
+        getItemCallCount += 1;
+        if (getItemCallCount === 1) {
+          return new Promise<string | null>((resolve) => {
+            resolveHungFirstGet = resolve;
+          });
+        }
+        return Promise.resolve(storedRaw);
+      }),
+      setItemAsync: jest.fn().mockResolvedValue(undefined),
+      deleteItemAsync: jest.fn().mockResolvedValue(undefined),
+    };
+    const realPendingStorage = createPendingManualExpenseStorage(fakeStore);
+
+    const app = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={realPendingStorage}
+      />
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fakeStore.getItemAsync).toHaveBeenCalledTimes(1);
+
+    // Exact 5,000 ms default timeout boundary (no waitFor advancing timers).
+    await act(async () => {
+      jest.advanceTimersByTime(4_999);
+    });
+    expect(screen.queryByTestId('home-pending-storage-error-card')).toBeNull();
+
+    await act(async () => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(
+      screen.getByTestId('home-pending-storage-error-card')
+    ).toBeTruthy();
+
+    // Tapping Coba lagi must immediately issue a second getItemAsync and recover the pending card.
+    await fireEvent.press(
+      screen.getByTestId('home-pending-storage-retry-button')
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(fakeStore.getItemAsync).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('home-pending-manual-card')).toBeTruthy();
+    expect(screen.getByTestId('home-pending-manual-amount')).toHaveTextContent(
+      'Rp25.000'
+    );
+
+    // Even if the first hung getItemAsync resolves late with corrupt JSON, storage is never wiped.
+    await act(async () => {
+      resolveHungFirstGet?.('{broken-late-json');
+      await Promise.resolve();
+    });
+    expect(fakeStore.deleteItemAsync).not.toHaveBeenCalled();
+
+    await app.unmount();
+  });
+
+  it('protects an active deferred queued receipt in App startup sweep via real shouldSkipUri wiring while deleting older orphans', async () => {
+    const cacheDir = 'file:///data/user/0/com.strugo.app/cache/';
+    const oldOrphanUri =
+      'file:///data/user/0/com.strugo.app/cache/strugo-queued-old.jpg';
+    const activeQueuedUri =
+      'file:///data/user/0/com.strugo.app/cache/strugo-queued-active-launch.jpg';
+
+    let resolveListFiles: ((uris: readonly string[]) => void) | null = null;
+    const deleteFile = jest.fn();
+    const cacheStorage: ReceiptCacheStorage = {
+      getCacheDirectoryUri: () => cacheDir,
+      deleteFile,
+      listCacheFileUris: jest.fn(
+        () =>
+          new Promise<readonly string[]>((resolve) => {
+            resolveListFiles = resolve;
+          })
+      ),
+    };
+
+    const app = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        getTodayLocalDate={() => '2026-12-29'}
+        isolateCachedImage={jest.fn().mockResolvedValue(activeQueuedUri)}
+        receiptCacheStorage={cacheStorage}
+      />
+    );
+
+    // Open manual form and defer a receipt BEFORE startup listCacheFileUris resolves.
+    await openManualForm();
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(FAKE_IMAGE_URI),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+    await app.rerender(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        getTodayLocalDate={() => '2026-12-29'}
+        isolateCachedImage={jest.fn().mockResolvedValue(activeQueuedUri)}
+        receiptCacheStorage={cacheStorage}
+      />
+    );
+
+    // Startup sweep listing now resolves with BOTH the old orphan and the active queued receipt.
+    await act(async () => {
+      resolveListFiles?.([oldOrphanUri, activeQueuedUri]);
+    });
+
+    await waitFor(() => {
+      expect(deleteFile).toHaveBeenCalledWith(oldOrphanUri);
+    });
+    expect(deleteFile).toHaveBeenCalledTimes(1);
+    expect(deleteFile).not.toHaveBeenCalledWith(activeQueuedUri);
+
+    await app.unmount();
+  });
+
+  it('protects an active in-flight receipt being OCRd when its filename starts with strugo-queued-', async () => {
+    const cacheDir = 'file:///data/user/0/com.strugo.app/cache/';
+    const oldOrphanUri =
+      'file:///data/user/0/com.strugo.app/cache/strugo-queued-old.jpg';
+    const incomingReceiptUri =
+      'file:///data/user/0/com.strugo.app/cache/strugo-queued-incoming.jpg';
+
+    let resolveListFiles: ((uris: readonly string[]) => void) | null = null;
+    const deleteFile = jest.fn();
+    const cacheStorage: ReceiptCacheStorage = {
+      getCacheDirectoryUri: () => cacheDir,
+      deleteFile,
+      listCacheFileUris: jest.fn(
+        () =>
+          new Promise<readonly string[]>((resolve) => {
+            resolveListFiles = resolve;
+          })
+      ),
+    };
+
+    const pendingExtractMock = jest.fn(() => new Promise<string>(() => {}));
+
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(incomingReceiptUri),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+
+    const app = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        extractText={pendingExtractMock}
+        getTodayLocalDate={() => '2026-12-29'}
+        receiptCacheStorage={cacheStorage}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-reading-ocr')).toBeTruthy();
+    });
+
+    await act(async () => {
+      resolveListFiles?.([oldOrphanUri, incomingReceiptUri]);
+    });
+
+    await waitFor(() => {
+      expect(deleteFile).toHaveBeenCalledWith(oldOrphanUri);
+    });
+    expect(deleteFile).toHaveBeenCalledTimes(1);
+    expect(deleteFile).not.toHaveBeenCalledWith(incomingReceiptUri);
+
+    await app.unmount();
+  });
+
+  it('uses distinct accessibility labels for the storage retry and receipt retry buttons when both cards are visible', async () => {
+    const failingStorage: PendingManualExpenseStorage = {
+      load: jest.fn().mockResolvedValue({
+        ok: false,
+        message:
+          'Gagal membaca catatan manual yang tersimpan di HP. Coba lagi untuk memastikan tidak ada data ganda.',
+      }),
+      save: jest.fn().mockResolvedValue(undefined),
+      clear: jest.fn().mockResolvedValue(true),
+    };
+
+    const receiptFetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockRejectedValueOnce(new TypeError('Network request failed'));
+
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(FAKE_IMAGE_URI),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        extractText={jest.fn().mockResolvedValue('WARUNG BU SARI\nTotal Rp25.000')}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={failingStorage}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: receiptFetchMock })
+        }
+      />
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('home-pending-storage-error-card')
+      ).toBeTruthy();
+      expect(screen.getByTestId('receipt-error')).toBeTruthy();
+    });
+
+    expect(
+      screen.getByTestId('home-pending-storage-retry-button').props
+        .accessibilityLabel
+    ).toBe('Coba lagi muat catatan tertunda');
+    expect(
+      screen.getByTestId('receipt-retry-button').props.accessibilityLabel
+    ).toBe('Coba lagi kirim struk');
+    expect(
+      screen.getByLabelText('Coba lagi muat catatan tertunda')
+    ).toBeTruthy();
+    expect(screen.getByLabelText('Coba lagi kirim struk')).toBeTruthy();
+  });
+
+  it('does not wipe storage when a timed-out first getItemAsync resolves with corrupt JSON BEFORE Coba lagi is pressed', async () => {
+    jest.useFakeTimers({
+      doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+    });
+
+    const keyA = await derivePendingExpenseAccountKey(FAKE_TOKEN_A);
+    const storedRaw = JSON.stringify({
+      accountKey: keyA,
+      payload: {
+        request_id: FAKE_REQUEST_ID_1,
+        amount: 25000,
+        merchant: 'Fotokopi Kampus',
+        spent_on: '2026-12-29',
+      },
+    });
+
+    const hungFirstGetGate: {
+      resolve: ((value: string | null) => void) | null;
+    } = { resolve: null };
+    let storedValue: string | null = storedRaw;
+
+    const fakeStore: SecureStoreAdapter = {
+      WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
+      getItemAsync: jest.fn(
+        () =>
+          new Promise<string | null>((resolve) => {
+            hungFirstGetGate.resolve = resolve;
+          })
+      ),
+      setItemAsync: jest.fn(async (_key, value) => {
+        storedValue = value;
+      }),
+      deleteItemAsync: jest.fn(async () => {
+        storedValue = null;
+      }),
+    };
+    const realPendingStorage = createPendingManualExpenseStorage(fakeStore);
+
+    const app = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        getTodayLocalDate={() => '2026-12-29'}
+        pendingExpenseStorage={realPendingStorage}
+      />
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fakeStore.getItemAsync).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      jest.advanceTimersByTime(5_000);
+    });
+    expect(
+      screen.getByTestId('home-pending-storage-error-card')
+    ).toBeTruthy();
+
+    // Resolve the timed-out first getItemAsync with corrupt JSON BEFORE pressing Coba lagi.
+    await act(async () => {
+      hungFirstGetGate.resolve?.('{not-valid-json');
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(fakeStore.deleteItemAsync).not.toHaveBeenCalled();
+    expect(fakeStore.setItemAsync).not.toHaveBeenCalled();
+    expect(storedValue).toBe(storedRaw);
+
+    await app.unmount();
+  });
+
+  it('protects a cold-launch strugo-queued-* shared receipt from being deleted by the startup sweep before OCR reads it', async () => {
+    const cacheDir = 'file:///data/user/0/com.strugo.app/cache/';
+    const oldOrphanUri =
+      'file:///data/user/0/com.strugo.app/cache/strugo-queued-old-orphan.jpg';
+    const coldLaunchUri =
+      'file:///data/user/0/com.strugo.app/cache/strugo-queued-cold-launch.jpg';
+
+    const sessionGate: {
+      resolve:
+        | ((session: { readonly token: string; readonly expires_at: string } | null) => void)
+        | null;
+    } = { resolve: null };
+
+    const deleteFile = jest.fn();
+    const cacheStorage: ReceiptCacheStorage = {
+      getCacheDirectoryUri: () => cacheDir,
+      deleteFile,
+      listCacheFileUris: jest.fn(() => [oldOrphanUri, coldLaunchUri]),
+    };
+
+    const extractTextMock = jest
+      .fn()
+      .mockResolvedValue('WARUNG BU SARI\nTotal Rp25.000');
+    const receiptFetchMock = jest
+      .fn<ReturnType<FetchLike>, Parameters<FetchLike>>()
+      .mockResolvedValue(
+        createJsonResponse(201, {
+          id: '3f8a1b6e-5c27-4d93-a1f4-6e0b9c2d7a51',
+          amount: 25000,
+          merchant: 'WARUNG BU SARI',
+          spent_on: '2026-12-29',
+          source: 'receipt',
+          created_at: '2026-12-29T07:00:00Z',
+        })
+      );
+
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: {
+        type: 'media',
+        text: null,
+        webUrl: null,
+        files: [
+          {
+            path: coldLaunchUri,
+            mimeType: 'image/jpeg',
+            fileName: 'strugo-queued-cold-launch.jpg',
+            size: 64000,
+            width: 1080,
+            height: 1920,
+            duration: null,
+          },
+        ],
+      },
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+
+    const app = await render(
+      <StrugoApp
+        cleanupCachedImage={jest.fn().mockResolvedValue(true)}
+        extractText={extractTextMock}
+        getTodayLocalDate={() => '2026-12-29'}
+        loadStoredSession={() =>
+          new Promise((resolve) => {
+            sessionGate.resolve = resolve;
+          })
+        }
+        pendingExpenseStorage={createTestPendingStorage()}
+        receiptCacheStorage={cacheStorage}
+        submitReceipt={(options) =>
+          submitReceiptText({ ...options, fetchImpl: receiptFetchMock })
+        }
+      />
+    );
+
+    // Startup sweep runs immediately on cold launch while session is still hydrating.
+    await waitFor(() => {
+      expect(deleteFile).toHaveBeenCalledWith(oldOrphanUri);
+    });
+    expect(deleteFile).toHaveBeenCalledTimes(1);
+    expect(deleteFile).not.toHaveBeenCalledWith(coldLaunchUri);
+
+    // Now session hydration finishes -> OCR processes coldLaunchUri cleanly!
+    await act(async () => {
+      sessionGate.resolve?.({
+        token: FAKE_TOKEN_A,
+        expires_at: '2099-01-01T00:00:00Z',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-saved')).toBeTruthy();
+    });
+    expect(extractTextMock).toHaveBeenCalledWith(coldLaunchUri);
+
+    await app.unmount();
   });
 });

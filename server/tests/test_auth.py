@@ -1,16 +1,20 @@
+import asyncio
 import json
 import logging
 import secrets
+import ssl
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-from threading import Barrier, Event
-from time import perf_counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Barrier, Event, Thread
+from time import monotonic, perf_counter, sleep
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import anyio
+import httpx
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -19,11 +23,11 @@ from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from google.auth import crypt, jwt
 from google.auth.exceptions import TransportError
-from google.auth.transport.requests import Request
 from pydantic import ValidationError
 from sqlalchemy import event, insert
 
 import auth
+import google_certs
 from config import Settings, settings
 from database import engine
 from google_certs import GoogleCertificates
@@ -31,6 +35,7 @@ from main import app
 from models import Budget, Expense, LoginSession, User, utc_now
 
 client = TestClient(app)
+real_fetch = google_certs.fetch
 
 
 @pytest.mark.parametrize("value", ["", " ", " leading", "trailing\n", "two\twords"])
@@ -45,8 +50,8 @@ def test_example_google_client_id(monkeypatch):
     assert Settings(_env_file=None).google_client_id == "contoh-client-id"
 
 
-def make_google_keys(key_id):
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+def make_google_keys(key_id, key=None):
+    key = key or rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "test")])
     now = utc_now()
     cert = (
@@ -75,12 +80,12 @@ def fake_download(monkeypatch, google_keys):
     response = SimpleNamespace(status=200, data=json.dumps(certs).encode(), headers={})
     fetch = Mock(return_value=response)
 
-    def download(self, url, method, timeout):
+    async def download(url, method, timeout):
         assert method == "GET"
         assert 0 < timeout <= 10
-        return fetch()
+        return await asyncio.to_thread(fetch)
 
-    monkeypatch.setattr(Request, "__call__", download)
+    monkeypatch.setattr(google_certs, "fetch", download)
     return fetch
 
 
@@ -123,16 +128,16 @@ def test_maximum_token_with_extra_fields_at_body_limit(db, google_token):
 def test_health_while_login_waits_for_google(db, google_token, monkeypatch):
     waiting = Event()
     release = Event()
-    download = Request.__call__
+    download = google_certs.fetch
 
-    def slow_download(*args, **kwargs):
+    async def slow_download(*args, **kwargs):
         waiting.set()
-        assert release.wait(5)
-        return download(*args, **kwargs)
+        assert await asyncio.to_thread(release.wait, 5)
+        return await download(*args, **kwargs)
 
-    monkeypatch.setattr(Request, "__call__", slow_download)
+    monkeypatch.setattr(google_certs, "fetch", slow_download)
     with TestClient(app) as shared, ThreadPoolExecutor(max_workers=2) as pool:
-        # A single login occupies the only sync worker in this test server.
+        # Even a test server with just one sync worker must remain responsive.
         shared.portal.call(anyio.to_thread.current_default_thread_limiter).total_tokens = 1
         body = {"id_token": google_token()}
         pending = pool.submit(shared.post, "/v1/auth/google", json=body)
@@ -168,17 +173,17 @@ def test_login_uses_32_random_bytes(db, google_token):
 
 def test_login_waits_for_google_before_database_checkout(db, google_token, monkeypatch):
     calls = []
-    download = Request.__call__
+    download = google_certs.fetch
 
-    def track_download(*args, **kwargs):
-        response = download(*args, **kwargs)
+    async def track_download(*args, **kwargs):
+        response = await download(*args, **kwargs)
         calls.append("google")
         return response
 
     def checkout(*args):
         calls.append("database")
 
-    monkeypatch.setattr(Request, "__call__", track_download)
+    monkeypatch.setattr(google_certs, "fetch", track_download)
     event.listen(engine, "checkout", checkout)
     try:
         response = login(google_token())
@@ -345,6 +350,7 @@ def test_concurrent_logins_clean_up_the_same_expired_sessions(db, google_token):
 
     token = google_token()
     with (
+        client,
         patch("main.create_session", create_together),
         ThreadPoolExecutor(max_workers=2) as pool,
     ):
@@ -378,7 +384,7 @@ def test_two_first_logins_create_one_user(db, google_token, fake_download):
     token = google_token()
     event.listen(engine, "before_cursor_execute", wait_for_both)
     try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with client, ThreadPoolExecutor(max_workers=2) as pool:
             first, second = pool.map(login, [token, token])
     finally:
         event.remove(engine, "before_cursor_execute", wait_for_both)
@@ -467,7 +473,7 @@ def test_refresh_does_not_block_cached_logins(db, google_token, fake_download):
         raise TransportError("offline")
 
     fake_download.side_effect = slow_refresh
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with client, ThreadPoolExecutor(max_workers=3) as pool:
         refresh = pool.submit(login, google_token(key_id="unknown"))
         try:
             assert started.wait(1)
@@ -518,17 +524,177 @@ def test_expired_during_refresh_is_not_used(clock, db, google_token, fake_downlo
     assert fake_download.call_count == 3
 
 
-def test_ten_logins_share_one_failed_download(google_token, fake_download, monkeypatch):
-    ready = Barrier(10, timeout=3)
+def test_timeout_does_not_wait_for_a_stalled_dns_lookup(monkeypatch):
+    started = Event()
+    release = Event()
+
+    def stalled_lookup(*args, **kwargs):
+        started.set()
+        release.wait(2)
+        raise OSError("offline")
+
+    monkeypatch.setattr("socket.getaddrinfo", stalled_lookup)
+    monkeypatch.setattr(google_certs, "fetch", real_fetch)
+    monkeypatch.setattr(google_certs, "DOWNLOAD_TIMEOUT", 0.25)
+
+    async def check_timeout():
+        start = monotonic()
+        try:
+            with pytest.raises(TimeoutError):
+                await google_certs.download("https://test.invalid/certs", "GET")
+            assert started.is_set()
+            assert monotonic() - start < 0.8
+        finally:
+            release.set()
+
+    asyncio.run(check_timeout())
+
+
+def test_download_rejects_untrusted_tls(tmp_path):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    _, certs = make_google_keys("local", key)
+    pem = tmp_path / "local.pem"
+    private_key = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    pem.write_bytes(certs["local"].encode() + private_key)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(pem)
+    with ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        thread = Thread(target=server.handle_request)
+        server.timeout = 2
+        thread.start()
+        try:
+            url = f"https://127.0.0.1:{server.server_port}/certs"
+            with pytest.raises(httpx.ConnectError, match="CERTIFICATE_VERIFY_FAILED"):
+                asyncio.run(real_fetch(url, "GET", 1))
+        finally:
+            thread.join()
+
+
+def test_slow_trickle_times_out_and_login_recovers(
+    db, google_token, fake_download, monkeypatch
+):
+    data = fake_download.return_value.data
+    disconnected = Event()
+
+    class Certificates(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/certs":
+                self.send_response(302)
+                self.send_header("Location", "/keys")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if disconnected.is_set():
+                self.wfile.write(data)
+                return
+            try:
+                for byte in data[:40]:
+                    self.wfile.write(bytes([byte]))
+                    disconnected.wait(0.025)
+                self.wfile.write(data[40:])
+            except ConnectionError:
+                disconnected.set()
+
+    async def local_fetch(url, method, timeout):
+        assert timeout == 5
+        endpoint = f"http://127.0.0.1:{server.server_port}/certs"
+        return await real_fetch(endpoint, method, 0.25)
+
+    monkeypatch.setattr(google_certs, "fetch", local_fetch)
+    token = google_token()
+    with ThreadingHTTPServer(("127.0.0.1", 0), Certificates) as server:
+        thread = Thread(target=server.serve_forever, args=(0.02,))
+        thread.start()
+        try:
+            start = monotonic()
+            response = login(token)
+            assert 0.2 <= monotonic() - start < 0.8
+            assert response.status_code == 500
+            assert response.json()["error"]["code"] == "server_error"
+            assert disconnected.wait(0.4)
+            with patch("google_certs.monotonic", return_value=monotonic() + 5):
+                assert login(token).status_code == 200
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.mark.parametrize("forged", [0, 50])
+def test_cold_start_shares_one_download(db, google_token, fake_download, forged):
+    def healthy_download():
+        sleep(0.3)
+        return fake_download.return_value
+
+    fake_download.side_effect = healthy_download
+    if forged:
+        fake_download.return_value.headers["Cache-Control"] = "no-store"
+    invalid = google_token().rsplit(".", 1)[0] + ".AAAA"
+    valid = [google_token(sub=f"user-{i}") for i in range(60 - forged)]
+    tokens = [invalid] * forged + valid
+    with client, ThreadPoolExecutor(max_workers=60) as pool:
+        responses = list(pool.map(login, tokens, timeout=5))
+    assert [r.status_code for r in responses] == [401] * forged + [200] * (60 - forged)
+    fake_download.assert_called_once()
+
+
+def test_login_surge_leaves_workers_for_other_users(db, google_token, fake_download):
+    session = auth.create_session(db, auth.get_or_create_user(db, "other-user"))
+    headers = {"Authorization": "Bearer " + session["token"]}
+    body = {"id_token": google_token()}
+    started = Event()
+    release = Event()
+
+    def stalled_download():
+        started.set()
+        assert release.wait(4)
+        raise RuntimeError("unexpected failure")
+
+    fake_download.side_effect = stalled_download
+    with TestClient(app) as shared, ThreadPoolExecutor(max_workers=61) as pool:
+        logins = [
+            pool.submit(shared.post, "/v1/auth/google", json=body) for _ in range(60)
+        ]
+        try:
+            assert started.wait(1)
+            assert not wait(logins, timeout=0.1).done
+            limiter = shared.portal.call(anyio.to_thread.current_default_thread_limiter)
+            assert limiter.borrowed_tokens == 0
+            pending = pool.submit(
+                shared.get, "/v1/expenses?month=2026-12", headers=headers
+            )
+            assert pending.result(timeout=1).status_code == 200
+        finally:
+            release.set()
+        for task in logins:
+            response = task.result(timeout=1)
+            assert response.status_code == 500
+            assert response.json()["error"]["code"] == "server_error"
+    fake_download.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "failure", [TransportError, asyncio.CancelledError, KeyboardInterrupt]
+)
+def test_ten_logins_share_one_failed_download(
+    google_token, fake_download, monkeypatch, failure
+):
+    ready = asyncio.Barrier(10)
     started = Event()
     release = Event()
     get = auth.certificates.get
     failures = Mock()
 
-    def simultaneous_get(*args, **kwargs):
-        ready.wait()
+    async def simultaneous_get(*args, **kwargs):
+        await asyncio.wait_for(ready.wait(), timeout=3)
         try:
-            return get(*args, **kwargs)
+            return await get(*args, **kwargs)
         except TransportError:
             failures()
             raise
@@ -536,12 +702,12 @@ def test_ten_logins_share_one_failed_download(google_token, fake_download, monke
     def slow_failure():
         started.set()
         assert release.wait(3)
-        raise TransportError("offline")
+        raise failure("offline")
 
     monkeypatch.setattr(auth.certificates, "get", simultaneous_get)
     fake_download.side_effect = slow_failure
     tokens = [google_token(key_id=f"junk-{i}") for i in range(10)]
-    with ThreadPoolExecutor(max_workers=10) as pool:
+    with client, ThreadPoolExecutor(max_workers=10) as pool:
         logins = [pool.submit(login, token) for token in tokens]
         try:
             assert started.wait(2)
@@ -551,10 +717,39 @@ def test_ten_logins_share_one_failed_download(google_token, fake_download, monke
         assert not wait(logins, timeout=1).not_done
     fake_download.assert_called_once()
     assert failures.call_count == 10
+    assert auth.certificates.pending is None
     for pending in logins:
         response = pending.result()
         assert response.status_code == 500
         assert response.json()["error"]["code"] == "server_error"
+
+
+def test_cancelled_login_does_not_cancel_shared_download(google_token, monkeypatch):
+    started = asyncio.Event()
+    release = asyncio.Event()
+    fetch = google_certs.fetch
+
+    async def delayed(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return await fetch(*args, **kwargs)
+
+    monkeypatch.setattr(google_certs, "fetch", delayed)
+    token = google_token()
+
+    async def check_cancellation():
+        async with asyncio.timeout(2):
+            first = asyncio.create_task(auth.verify_google_token(token))
+            await started.wait()
+            second = asyncio.create_task(auth.verify_google_token(token))
+            await asyncio.sleep(0)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            release.set()
+            assert await second == "user-a"
+
+    asyncio.run(check_cancellation())
 
 
 @pytest.mark.parametrize("status", [503, 200])
@@ -588,6 +783,20 @@ def test_invalid_characters_after_signature(db, google_token):
 
 def test_google_token_at_expiry(db, google_token):
     assert_login_failed(login(google_token(exp=int(utc_now().timestamp()))))
+
+
+def test_clock_skew_only_applies_to_issue_time(db, google_token):
+    now = utc_now().replace(microsecond=0)
+    timestamp = int(now.timestamp())
+    with (
+        patch("google.auth._helpers.utcnow", return_value=now),
+        patch("auth.utc_now", return_value=now),
+    ):
+        assert login(google_token(iat=timestamp + 4)).status_code == 200
+        assert login(google_token(iat=timestamp + 10)).status_code == 200
+        assert_login_failed(login(google_token(iat=timestamp + 11)))
+        assert_login_failed(login(google_token(exp=timestamp)))
+        assert_login_failed(login(google_token(exp=timestamp - 1)))
 
 
 @pytest.mark.parametrize(
@@ -631,10 +840,10 @@ def test_malformed_token_with_valid_length(token, caplog):
 def test_google_unreachable(monkeypatch, google_token, caplog):
     token = google_token()
 
-    def unavailable(*args, **kwargs):
+    async def unavailable(*args, **kwargs):
         raise TransportError(token)
 
-    monkeypatch.setattr(Request, "__call__", unavailable)
+    monkeypatch.setattr(google_certs, "fetch", unavailable)
     response = login(token)
     assert response.status_code == 500
     assert response.json()["error"]["code"] == "server_error"
@@ -643,10 +852,10 @@ def test_google_unreachable(monkeypatch, google_token, caplog):
 
 @pytest.mark.parametrize("data", [b"not JSON", b"\xff"])
 def test_unreadable_google_certificates(monkeypatch, google_token, data):
-    def unreadable(*args, **kwargs):
+    async def unreadable(*args, **kwargs):
         return SimpleNamespace(status=200, data=data)
 
-    monkeypatch.setattr(Request, "__call__", unreadable)
+    monkeypatch.setattr(google_certs, "fetch", unreadable)
     response = login(google_token())
     assert response.status_code == 500
     assert response.json()["error"]["code"] == "server_error"

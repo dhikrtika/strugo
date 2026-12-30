@@ -65,7 +65,7 @@ App mengirim token ID dari Google. Alamat ini tidak butuh `Authorization`.
 
 `id_token`: 1 sampai 10000 karakter. Jika kosong atau tidak dikirim, balasannya 422 `validation_error`.
 
-Server memeriksa token itu: tanda tangan Google, tujuannya memang Strugo, dan belum kedaluwarsa. Pengguna dikenali dari `sub` di token, bukan dari email. Login pertama membuat pengguna baru.
+Server memeriksa tanda tangan Google, tujuan token (Strugo), dan masa berlaku token. Waktu penerbitan (`iat`) boleh hingga 10 detik lebih maju dari jam server. Token langsung ditolak saat mencapai waktu kedaluwarsa (`exp`). Pengguna dikenali dari `sub` di token, bukan dari email. Login pertama membuat pengguna baru.
 
 Balasan 200:
 

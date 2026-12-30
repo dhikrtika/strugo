@@ -203,11 +203,14 @@ async def check_login_json(request: Request):
     checked_json(await request.body())
 
 
+async def google_subject(body: GoogleLoginRequest) -> str:
+    return await verify_google_token(body.id_token)
+
+
 @app.post("/v1/auth/google", dependencies=[Depends(check_login_json)])
 def login_with_google(
-    body: GoogleLoginRequest, response: Response, db: Session = Depends(get_db)
+    response: Response, sub: str = Depends(google_subject), db: Session = Depends(get_db)
 ):
-    sub = verify_google_token(body.id_token)
     user = get_or_create_user(db, sub)
     response.headers["Cache-Control"] = "no-store"
     return create_session(db, user)

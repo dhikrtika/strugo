@@ -28,6 +28,7 @@ from auth import (
     get_session_hash,
     verify_google_token,
 )
+from config import settings
 from database import get_db
 from expenses import (
     BudgetRequest,
@@ -46,7 +47,7 @@ from expenses import (
 )
 from models import Expense, LoginSession, User
 
-app = FastAPI(title="Strugo")
+app = FastAPI(title="Strugo", openapi_url="/openapi.json" if settings.api_docs else None)
 logger = logging.getLogger(__name__)
 
 ERRORS = {

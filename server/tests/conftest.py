@@ -6,6 +6,7 @@ from contextlib import closing
 test_folder = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = f"sqlite:///{test_folder.name}/test.db"
 os.environ["GOOGLE_CLIENT_ID"] = "test-client-id"
+os.environ["API_DOCS"] = "true"
 
 import pytest
 from alembic import command

@@ -7,6 +7,7 @@ class Settings(BaseSettings):
 
     database_url: str
     google_client_id: str
+    api_docs: bool = False
 
     @field_validator("google_client_id")
     @classmethod

@@ -3,6 +3,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from random import Random
+from time import process_time
 from uuid import uuid4
 
 import pytest
@@ -14,6 +15,7 @@ import main
 from auth import create_session, get_or_create_user
 from database import Base
 from models import LoginSession, utc_now
+from receipt_reader import read_receipt
 
 PATH = "/v1/receipts/read"
 PAID = "Pembayaran QRIS Berhasil\nKedai Biru\n"
@@ -26,6 +28,14 @@ def client(monkeypatch):
     monkeypatch.setattr(main, "read_limit", main.ReadLimit())
     with TestClient(main.app, client=("192.0.2.1", 5000)) as client:
         yield client
+
+
+def read(client, text):
+    response = client.post(PATH, json={**BODY, "text": text})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["is_clear"] is False
+    return result["amount"], result["merchant"], result["spent_on"]
 
 
 def test_ignores_authorization_and_extra_fields(client, db):
@@ -255,6 +265,115 @@ def test_unclear_review_rules(client, text, amount, shop, day):
     assert response.json() == {
         "is_clear": False, "amount": amount, "merchant": shop, "spent_on": day,
     }
+
+
+@pytest.mark.parametrize("line", [
+    "Status: Direfund", "Status: Dicancel", "Status: Dana kembali", "Status: Timed out", "Status: Proses",
+    "Status: Ditahan", "Status: Terjadwal", "Pesanan diretur", "Transaksi divoid",
+    "Bukan bukti pembayaran yang sah",
+    # The same classes in other words
+    "Status transaksi: Sedang dicek", "- Status: Antre", "Payment status: On review", "Status\nMenyusul",
+    "S T A T U S : P R O S E S", "Transaksi direject", "Pesanan tercancel", "Pembayaran di-reverse",
+    "Pesanan direturn", "Pembayaran tertolak", "D I R E F U N D", "Dana Anda kembali", "Payment timed-out",
+    "Ini bukan merupakan bukti pembayaran", "T O P U P", "B E R H A S I L\nR E F U N D", "R E F\nU N D",
+    "Info: dana sudah kembali ke Anda", "Transaksi divoid Kedai Biru",
+])
+def test_review_unpaid_receipt_has_no_amount(client, line):
+    assert read(client, PAID + "Total Rp25.000\n" + line) == (None, "Kedai Biru", None)
+
+
+@pytest.mark.parametrize("line", [
+    "Status: Berhasil\nBaris asing", "- Status: Berhasil", "Status\nBerhasil", "Status pembayaran\nLunas",
+    "Tolak Angin cair", "Mitra Dana\n- Kembali lagi ya", "Jl. Batalyon", "Cek status di aplikasi",
+])
+def test_review_paid_receipt_keeps_amount(client, line):
+    assert read(client, PAID + "Total Rp25.000\n" + line)[0] == 25000
+
+
+@pytest.mark.parametrize("shop, amount", [
+    ("Gagal diproses", None), ("Sedang diproses", None), ("Menunggu verifikasi", None),
+    ("Dibatalkan sistem", None), ("Tidak ada data", None), ("Tidak terdeteksi", None),
+    ("Tidak terbaca", None), ("Nihil", 25000), ("Sudah direfund", None), ("Belum terdaftar", None),
+    ("Tanpa merchant", 25000), ("Tak dikenal", 25000), ("No name", 25000), ("Data tidak valid", None),
+    ("Toko tidak ditemukan", None), ("Tak ada toko", 25000), ("Toko tanpa nama", 25000), ("(Tak terbaca)", 25000),
+    ("Data kosong", 25000), ("Sedang dimuat", 25000),
+])
+def test_review_status_is_not_a_shop(client, shop, amount):
+    text = f"Pembayaran QRIS Berhasil\nMerchant: {shop}\nTotal Rp25.000\nBaris asing"
+    assert read(client, text) == (amount, None, None)
+
+
+@pytest.mark.parametrize("shop", [
+    "Kedai Kosong", "A B C Mart", "A B C", "J.C.O", "M R D I Y", "Kedai 99", "Toko Baju Reject", "Kafe Error",
+    "N.O.T Coffee", "Notaris Jaya", "Nova Store", "Takoyaki Kampus", "Tanpa Batas Coffee",
+])
+def test_review_keeps_shop_and_amount(client, shop):
+    text = f"Pembayaran QRIS Berhasil\nMerchant: {shop}\nTotal Rp25.000\nBaris asing"
+    assert read(client, text) == (25000, shop, None)
+    if shop in ("Toko Baju Reject", "Kafe Error", "N.O.T Coffee"):
+        assert read(client, text.replace("Merchant: ", "")) == (25000, shop, None)
+
+
+@pytest.mark.parametrize("line", [
+    "ES TEH INDONESIA KAMPUS", "WARNET & PRINT CEPAT", "JL. PENDIDIKAN NO 12", "Catatan: bungkus",
+    "MASAKAN PADANG SEDERHANA", "TEMPO DOELOE KAMPUS", "PIZZA RIA DELIVERY", "TEA TIME KAMPUS",
+    "Sampai jumpa lagi", "Cek kembalian sebelum meninggalkan kasir", "15:45 WIB", "Kode unik 12",
+    "No. Ref: AB 12", "Sejak 1998", "Jl. Merdeka No. 2001",
+])
+def test_review_keeps_date_below_other_text(client, line):
+    assert read(client, PAID + line + "\n27 Des 2026\nTotal Rp25.000")[2] == "2026-12-27"
+
+
+@pytest.mark.parametrize("line", [
+    "Jatuh tempo tagihan", "Tagihan jatuh tempo", "Due date", "Payment due", "Date of birth", "Pelanggan lahir",
+    "Exp", "Expires", "Produk berlaku", "Dicetak pada", "Printed on", "Print date", "Estimated delivery",
+    "Delivery date", "Perkiraan tiba", "Info pengiriman", "Nikmati promo", "Promo akhir tahun", "Voucher Anda",
+    "Member sejak", "Langganan sampai:", "Catatan:", "Perkiraan tiba\n15:45", "Batas waktu bayar", "Cashback Rp2.000",
+])
+def test_review_drops_date_below_another_heading(client, line):
+    assert read(client, PAID + line + "\n27 Des 2026\nTotal Rp25.000")[2] is None
+
+
+def test_review_shop_row_with_heading_or_status_word(client):
+    text = "Pembayaran QRIS Berhasil\nKedai Jadwal Kita\n27 Des 2026\nTotal Rp25.000\nBaris asing"
+    assert read(client, text) == (25000, "Kedai Jadwal Kita", "2026-12-27")
+    assert read(client, text + "\n25•12•2026")[2] is None
+    assert read(client, text.replace("Kedai Jadwal Kita", "Kopi susu dibatalkan"))[0] is None
+
+
+@pytest.mark.parametrize("line", [
+    "Es Teh 500ml", "Es Teh 500 ml dingin", "Air 1.500 ml", "Jl. Pendidikan No. 120 Bandung", "Jl. Dago 155",
+    "Jl. Dago 155 Bandung 40135", "Catatan: kamar 204 (lantai 2)", "Kamar 204", "Meja: 105", "Room A204",
+    "No. Antrian #105 - Loket 2", "No. Antrian 105", "Struk #1024 Kasir Budi", "Struk 1024",
+    "Telp: 021-5551234 (WA)", "Telp (021) 555 1234", "WA +62 812-3456-7890", "Telp 0812.3456.7890 (WA)",
+    "NPWP 01.234.567.8-901.000", "No. Ref: AB 1234", "Harga satuan Rp12.500\nJumlah 02", "Tunai 25.000\nKembalian 00", "Sisa tagihan 00",
+    "Tagihan jatuh tempo 25-12-2026", "Sejak 1998", "Buka 08.00-22.00", "Terminal ID 12345678",
+])
+def test_review_harmless_numbers_keep_amount(client, line):
+    assert read(client, PAID + "Total Rp25.000\n" + line + "\nBaris asing")[0] == 25000
+
+
+@pytest.mark.parametrize("line", [
+    "Tambahan 15rb", "Dibayarkan 20 ribu", "Tagihan akhir 20k", "Harga paket 20000/porsi", "Tambahan 2,5 jt",
+    "Tambahan 15rb-an", "Dibayarkan dua puluh ribu", "Dibayarkan 20000.", "Tambahan 2 porsi 15000",
+    "Dibayarkan 15 000 (QRIS)", "Telp 021-5551234 bayar 20000", "Telp 0215551234 2000 lagi",
+    "Jl. Dago 120 ongkir 20.000", "Kamar 204 bayar 20.000 lagi", "Struk 20.000 (QRIS)", "Struk 20rb",
+    "Es Teh 500ml 5000 (dingin)", "Dibayarkan 62.500.000 (QRIS)", "No. Ref: AB 20.000 (QRIS)",
+    "Tambahan 2 porsi 2000 lagi", "Merchant: Kedai 20.000",
+])
+def test_review_money_in_other_text_clears_amount(client, line):
+    assert read(client, PAID + "Total Rp25.000\n" + line + "\nBaris asing")[0] is None
+
+
+@pytest.mark.parametrize("part", [
+    "status ", "status:\n", "a ", "a.", "1", "0", "0 ", "1-", "1.000", "no ", "jl ", "tanpa ", "dana ", "#1",
+    "sampai ", "date-", "- ", "2 porsi ", "Kamar 204\n", "15:45\n", "27 Des 2026\n", "di", "bukan ", "(0",
+])
+def test_review_stays_fast_on_hostile_text(part):
+    for text in (part * 10000, PAID + "Merchant: " + part * 10000):
+        started = process_time()
+        read_receipt(text[:10000], for_review=True)
+        assert process_time() - started < 0.1
 
 
 def test_ipv6_slash64_and_ipv4_mapped_limits(monkeypatch):

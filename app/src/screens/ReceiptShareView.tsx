@@ -40,6 +40,7 @@ export interface ReceiptShareViewProps {
 }
 
 function ActionButton({
+  accessibilityLabel,
   label,
   variant,
   onPress,
@@ -47,6 +48,7 @@ function ActionButton({
   flex,
   disabled = false,
 }: {
+  readonly accessibilityLabel?: string;
   readonly label: string;
   readonly variant: 'primary' | 'secondary';
   readonly onPress: () => void;
@@ -56,6 +58,7 @@ function ActionButton({
 }) {
   return (
     <Pressable
+      accessibilityLabel={accessibilityLabel}
       accessibilityRole="button"
       accessibilityState={{ disabled }}
       disabled={disabled}
@@ -408,6 +411,7 @@ export function ReceiptShareView({
             />
             {state.canRetry ? (
               <ActionButton
+                accessibilityLabel="Coba lagi kirim struk"
                 disabled={buttonsDisabled}
                 flex
                 label="Coba lagi"

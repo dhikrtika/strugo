@@ -368,6 +368,85 @@ describe('receiptCache service', () => {
       expect(warnSpy).not.toHaveBeenCalled();
       expect(errorSpy).not.toHaveBeenCalled();
     });
+
+    it('never confuses a space filename (receipt%201.jpg) with a literal %20 filename (receipt%25201.jpg)', async () => {
+      const existingFiles = new Set<string>([
+        'file:///data/user/0/com.strugo.app/cache/receipt%25201.jpg',
+      ]);
+      const deletedUris: string[] = [];
+
+      class MockDistinctFile {
+        readonly uri: string;
+
+        constructor(uri: string) {
+          this.uri = uri;
+        }
+
+        get exists(): boolean {
+          return existingFiles.has(this.uri);
+        }
+
+        delete() {
+          deletedUris.push(this.uri);
+          existingFiles.delete(this.uri);
+        }
+      }
+
+      jest.resetModules();
+      jest.doMock('expo-file-system', () => ({
+        Paths: { cache: { uri: APP_CACHE_URI } },
+        File: MockDistinctFile,
+      }));
+
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const freshModule = require('./receiptCache') as typeof import('./receiptCache');
+
+        // Targeting the space file via file:// URI (receipt%201.jpg) MUST NOT fall back to receipt%25201.jpg!
+        await freshModule.deleteCachedReceiptImage(
+          'file:///data/user/0/com.strugo.app/cache/receipt%201.jpg'
+        );
+        expect(deletedUris).toEqual([]);
+        expect(
+          existingFiles.has(
+            'file:///data/user/0/com.strugo.app/cache/receipt%25201.jpg'
+          )
+        ).toBe(true);
+
+        // Targeting the space file via raw path (/cache/receipt 1.jpg) MUST NOT touch receipt%25201.jpg!
+        await freshModule.deleteCachedReceiptImage(
+          '/data/user/0/com.strugo.app/cache/receipt 1.jpg'
+        );
+        expect(deletedUris).toEqual([]);
+
+        // Now add ONLY the space file and verify targeting literal %20 raw path does NOT touch the space file!
+        existingFiles.clear();
+        existingFiles.add(
+          'file:///data/user/0/com.strugo.app/cache/receipt%201.jpg'
+        );
+
+        await freshModule.deleteCachedReceiptImage(
+          '/data/user/0/com.strugo.app/cache/receipt%201.jpg'
+        );
+        expect(deletedUris).toEqual([]);
+        expect(
+          existingFiles.has(
+            'file:///data/user/0/com.strugo.app/cache/receipt%201.jpg'
+          )
+        ).toBe(true);
+
+        // Targeting the exact raw path for the space file deletes ONLY that file.
+        await freshModule.deleteCachedReceiptImage(
+          '/data/user/0/com.strugo.app/cache/receipt 1.jpg'
+        );
+        expect(deletedUris).toEqual([
+          'file:///data/user/0/com.strugo.app/cache/receipt%201.jpg',
+        ]);
+      } finally {
+        jest.dontMock('expo-file-system');
+        jest.resetModules();
+      }
+    });
   });
 
   describe('isolateCachedReceiptImage', () => {

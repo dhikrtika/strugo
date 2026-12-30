@@ -135,22 +135,11 @@ function encodeFileUriSegment(segment: string): string {
   return result;
 }
 
-function encodeRawPathStrictlyToFileUri(rawPathOrUri: string): string {
-  const trimmed = rawPathOrUri.trim();
-  const rawPath = trimmed.startsWith('file://')
-    ? trimmed.slice('file://'.length)
-    : trimmed;
-  const encodedPath = rawPath
-    .split('/')
-    .map((segment) => encodeURIComponent(segment))
-    .join('/');
-  return `file://${encodedPath}`;
-}
-
 /**
  * Converts a raw local path or file:// URI into a percent-encoded file:// URI
  * so expo-file-system does not treat literal #, ?, or % filename characters as URL syntax,
  * while preserving already-encoded valid %XX sequences (such as %20) inside file:// URIs.
+ * Raw filesystem paths (without file://) always encode literal % characters to %25.
  */
 export function encodeRawLocalPathToFileUri(rawPathOrUri: string): string {
   const trimmed = rawPathOrUri.trim();
@@ -229,20 +218,9 @@ function resolveExistingExpoFile(
   FileCtor: new (uri: string) => ExpoFileInstance,
   fileUri: string
 ): ExpoFileInstance | null {
-  const candidateUris = new Set<string>([encodeRawLocalPathToFileUri(fileUri)]);
-  if (fileUri.startsWith('file://')) {
-    candidateUris.add(fileUri);
-    candidateUris.add(encodeRawPathStrictlyToFileUri(fileUri));
-  }
-
-  for (const candidateUri of candidateUris) {
-    const candidateFile = new FileCtor(candidateUri);
-    if (candidateFile.exists) {
-      return candidateFile;
-    }
-  }
-
-  return null;
+  const canonicalUri = encodeRawLocalPathToFileUri(fileUri);
+  const candidateFile = new FileCtor(canonicalUri);
+  return candidateFile.exists ? candidateFile : null;
 }
 
 function createExpoFileSystemStorage(): ReceiptCacheStorage {

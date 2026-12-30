@@ -30,9 +30,14 @@ export type PendingManualExpenseLoadResult =
       readonly message: string;
     };
 
+export interface PendingManualExpenseLoadOptions {
+  readonly signal?: AbortSignal;
+}
+
 export interface PendingManualExpenseStorage {
   readonly load: (
-    accountKey: string
+    accountKey: string,
+    options?: PendingManualExpenseLoadOptions
   ) => Promise<PendingManualExpenseLoadResult>;
   readonly save: (
     accountKey: string,
@@ -222,18 +227,22 @@ async function clearRawStorage(
 }
 
 /**
- * Creates a serialized secure-storage manager for pending manual expenses.
- * All load, save, and clear calls execute in strict FIFO order so concurrent
- * operations cannot race or resurrect a cleared submission.
+ * Creates a secure-storage manager for pending manual expenses.
+ * Writes (`save` and `clear`) execute in strict FIFO order on a dedicated write
+ * queue, while `load` only waits for pending writes so a retry is never blocked
+ * behind an earlier hung native `getItemAsync` call. Generation and write-epoch
+ * guards prevent stale or aborted reads from ever wiping newer storage state.
  */
 export function createPendingManualExpenseStorage(
   store: SecureStoreAdapter | null = loadNativeSecureStore()
 ): PendingManualExpenseStorage {
-  let operationQueue: Promise<unknown> = Promise.resolve();
+  let writeQueue: Promise<unknown> = Promise.resolve();
+  let writeEpoch = 0;
+  let loadGeneration = 0;
 
-  const enqueue = <T>(operation: () => Promise<T>): Promise<T> => {
-    const next = operationQueue.then(operation, operation);
-    operationQueue = next.then(
+  const enqueueWrite = <T>(operation: () => Promise<T>): Promise<T> => {
+    const next = writeQueue.then(operation, operation);
+    writeQueue = next.then(
       () => undefined,
       () => undefined
     );
@@ -241,52 +250,85 @@ export function createPendingManualExpenseStorage(
   };
 
   return {
-    load: (accountKey: string) =>
-      enqueue(async (): Promise<PendingManualExpenseLoadResult> => {
-        const normalizedKey = accountKey.trim();
-        if (!store || normalizedKey.length === 0) {
-          return { ok: true, payload: null };
-        }
+    load: async (
+      accountKey: string,
+      options?: PendingManualExpenseLoadOptions
+    ): Promise<PendingManualExpenseLoadResult> => {
+      loadGeneration += 1;
+      const myLoadGen = loadGeneration;
 
-        let raw: string | null;
-        try {
-          raw = await store.getItemAsync(PENDING_MANUAL_EXPENSE_STORAGE_KEY);
-        } catch {
-          // Never wipe storage on transient read failure (e.g. locked keystore).
-          return {
-            ok: false,
-            message: DEFAULT_PENDING_LOAD_ERROR_MESSAGE,
-          };
-        }
+      const isStaleOrAborted = (expectedWriteEpoch?: number): boolean =>
+        Boolean(options?.signal?.aborted) ||
+        myLoadGen !== loadGeneration ||
+        (expectedWriteEpoch !== undefined && expectedWriteEpoch !== writeEpoch);
 
-        if (typeof raw !== 'string') {
-          return { ok: true, payload: null };
-        }
+      const pendingWrites = writeQueue;
+      await pendingWrites;
 
-        const trimmed = raw.trim();
-        if (trimmed.length === 0) {
-          return { ok: true, payload: null };
-        }
+      if (isStaleOrAborted()) {
+        return { ok: true, payload: null };
+      }
 
-        let parsedJson: unknown;
-        try {
-          parsedJson = JSON.parse(trimmed);
-        } catch {
-          await clearRawStorage(store);
-          return { ok: true, payload: null };
-        }
+      const myWriteEpoch = writeEpoch;
+      const normalizedKey = accountKey.trim();
+      if (!store || normalizedKey.length === 0) {
+        return { ok: true, payload: null };
+      }
 
-        const record = parsePersistedRecord(parsedJson);
-        if (!record || record.accountKey !== normalizedKey) {
-          await clearRawStorage(store);
-          return { ok: true, payload: null };
-        }
+      let raw: string | null;
+      try {
+        raw = await store.getItemAsync(PENDING_MANUAL_EXPENSE_STORAGE_KEY);
+      } catch {
+        // Never wipe storage on transient read failure (e.g. locked keystore).
+        return {
+          ok: false,
+          message: DEFAULT_PENDING_LOAD_ERROR_MESSAGE,
+        };
+      }
 
-        return { ok: true, payload: record.payload };
-      }),
+      if (isStaleOrAborted(myWriteEpoch)) {
+        return { ok: true, payload: null };
+      }
 
-    save: (accountKey: string, payload: CreateManualExpensePayload) =>
-      enqueue(async () => {
+      if (typeof raw !== 'string') {
+        return { ok: true, payload: null };
+      }
+
+      const trimmed = raw.trim();
+      if (trimmed.length === 0) {
+        return { ok: true, payload: null };
+      }
+
+      const clearIfUnchanged = async (): Promise<void> => {
+        await enqueueWrite(async () => {
+          if (isStaleOrAborted(myWriteEpoch)) {
+            return false;
+          }
+          return clearRawStorage(store);
+        });
+      };
+
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(trimmed);
+      } catch {
+        await clearIfUnchanged();
+        return { ok: true, payload: null };
+      }
+
+      const record = parsePersistedRecord(parsedJson);
+      if (!record || record.accountKey !== normalizedKey) {
+        await clearIfUnchanged();
+        return { ok: true, payload: null };
+      }
+
+      return { ok: true, payload: record.payload };
+    },
+
+    save: (accountKey: string, payload: CreateManualExpensePayload) => {
+      writeEpoch += 1;
+      loadGeneration += 1;
+      return enqueueWrite(async () => {
         const normalizedKey = accountKey.trim();
         const validatedPayload = parsePendingManualExpensePayload(payload);
         if (normalizedKey.length === 0 || !validatedPayload) {
@@ -317,9 +359,14 @@ export function createPendingManualExpenseStorage(
             serialized
           );
         }
-      }),
+      });
+    },
 
-    clear: () => enqueue(() => clearRawStorage(store)),
+    clear: () => {
+      writeEpoch += 1;
+      loadGeneration += 1;
+      return enqueueWrite(() => clearRawStorage(store));
+    },
   };
 }
 

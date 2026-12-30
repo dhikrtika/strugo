@@ -216,6 +216,7 @@ export function HomeScreen({
                 </View>
 
                 <Pressable
+                  accessibilityLabel="Coba lagi muat catatan tertunda"
                   accessibilityRole="button"
                   onPress={onRetryLoadPendingManualExpense}
                   style={({ pressed }) => [

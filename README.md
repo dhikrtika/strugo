@@ -2,7 +2,7 @@
 
 Strugo membantu mahasiswa di Indonesia mencatat pengeluaran setelah membayar lewat QRIS dan melihat sisa anggaran bulan ini.
 
-**Status** — Kerangka server ([server/README.md](server/README.md)) dan kerangka aplikasi React Native + Expo ([app/README.md](app/README.md)) sudah siap dijalankan dan dites.
+**Status** — [Server](server/README.md) mendukung login Google, membaca teks struk, menyimpan, mengubah, dan menghapus catatan pengeluaran, serta mengelola anggaran bulanan dan menampilkan ringkasan. [Aplikasi React Native dan Expo](app/README.md) bisa membaca teks struk di HP Android.
 
 ## Menjalankan aplikasi
 

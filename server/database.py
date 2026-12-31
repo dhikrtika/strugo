@@ -1,3 +1,4 @@
+from fastapi import Depends
 from sqlalchemy import create_engine, event
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
@@ -16,6 +17,10 @@ def get_db():
             # SQLite can leave a transaction open after a failed COMMIT.
             db.invalidate()
             raise
+
+
+# Return the connection before a slow client can block the response.
+db_session = Depends(get_db, scope="function")
 
 
 class Base(DeclarativeBase):

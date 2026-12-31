@@ -30,7 +30,7 @@ from auth import (
     verify_google_token,
 )
 from config import settings
-from database import get_db
+from database import db_session
 from expenses import (
     BudgetRequest,
     ExpenseChanges,
@@ -229,7 +229,7 @@ async def google_subject(body: GoogleLoginRequest) -> str:
 
 @app.post("/v1/auth/google", dependencies=[Depends(check_login_json)])
 def login_with_google(
-    response: Response, sub: str = Depends(google_subject), db: Session = Depends(get_db)
+    response: Response, sub: str = Depends(google_subject), db: Session = db_session
 ):
     user = get_or_create_user(db, sub)
     response.headers["Cache-Control"] = "no-store"
@@ -240,7 +240,7 @@ def login_with_google(
 def logout(
     user: User = Depends(get_current_user),
     token_hash: str = Depends(get_session_hash),
-    db: Session = Depends(get_db),
+    db: Session = db_session,
 ):
     db.execute(
         delete(LoginSession).where(
@@ -332,7 +332,7 @@ async def read_only(request: Request):
 async def submit_receipt(
     request: Request,
     user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    db: Session = db_session,
 ):
     # Parse only after login. Keep the raw body out of FastAPI validation errors.
     try:
@@ -346,7 +346,7 @@ async def submit_receipt(
 async def submit_expense(
     request: Request,
     user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    db: Session = db_session,
 ):
     try:
         body = expense_body.validate_json(checked_json(await request.body()))
@@ -359,7 +359,7 @@ async def submit_expense(
 def get_expenses(
     month: Month,
     user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    db: Session = db_session,
 ):
     return list_expenses(db, user.id, date.fromisoformat(month + "-01"))
 
@@ -367,7 +367,7 @@ def get_expenses(
 def get_expense(
     id: UUID,
     user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    db: Session = db_session,
 ):
     expense = db.scalar(
         select(Expense).where(Expense.user_id == user.id, Expense.id == id)
@@ -388,7 +388,7 @@ def get_expense(
 async def edit_expense(
     request: Request,
     expense: Expense = Depends(get_expense),
-    db: Session = Depends(get_db),
+    db: Session = db_session,
 ):
     try:
         changes = changes_body.validate_json(checked_json(await request.body()))
@@ -407,7 +407,7 @@ async def edit_expense(
 def delete_expense(
     id: UUID,
     user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    db: Session = db_session,
 ):
     lock_expenses(db, user.id)
     result = db.execute(
@@ -423,7 +423,7 @@ async def put_budget(
     month: Month,
     request: Request,
     user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    db: Session = db_session,
 ):
     try:
         body = budget_body.validate_json(checked_json(await request.body()))
@@ -436,6 +436,6 @@ async def put_budget(
 def get_summary(
     month: Month,
     user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    db: Session = db_session,
 ):
     return monthly_summary(db, user.id, month)

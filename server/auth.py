@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from config import settings
-from database import get_db
+from database import db_session
 from google_certs import GoogleCertificates
 from models import LoginSession, User, utc_now
 
@@ -106,7 +106,7 @@ def get_session_hash(
 
 
 def get_current_user(
-    token_hash: str = Depends(get_session_hash), db: Session = Depends(get_db)
+    token_hash: str = Depends(get_session_hash), db: Session = db_session
 ) -> User:
     # Compare in SQL so SQLite never returns a naive datetime for this check.
     user = db.scalar(

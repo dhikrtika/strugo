@@ -39,7 +39,8 @@ def test_connections_released_before_sending(headers, monkeypatch, observer):
         "today": "2026-12-28", "text": "Pembayaran QRIS Lunas\nTotal Rp25.000",
         "request_id": str(uuid4()),
     }
-    check("POST", "/v1/auth/google", 200, {"id_token": "fake"}, auth={})
+    login = check("POST", "/v1/auth/google", 200, {"id_token": "fake"}, auth={})
+    check("DELETE", "/v1/account", 204, auth={"Authorization": "Bearer " + login.json()["token"]})
     check("POST", "/v1/feedback", 201, {"request_id": str(uuid4()), "rating": 5}, auth={})
     check("POST", "/v1/receipts/read", 200, receipt, auth={})
     first = check("POST", "/v1/receipts", 201, receipt)

@@ -1,3 +1,4 @@
+import gc
 import os
 import sqlite3
 import tempfile
@@ -15,6 +16,18 @@ from sqlalchemy.orm import Session
 
 from database import SessionLocal, engine
 from models import Expense
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    # Keep collection of earlier tests' garbage out of timed reads.
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        return (yield)
+    finally:
+        if enabled:
+            gc.enable()
 
 
 @pytest.fixture

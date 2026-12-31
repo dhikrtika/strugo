@@ -114,7 +114,8 @@ LABELS = {
     "source": r"sumber dana",
     "cashback": r"(?:bonus )?cashback",
     "balance": r"(?:sisa |your )?(?:saldo|balance)(?: (?:awal|akhir|tersisa|kamu))?|"
-               r"(?:jumlah )?poin(?: anda)?|koin(?: shopee(?: didapat)?)?|(?:kamu )?hemat|(?:limit|batas) harian",
+               r"koin shopee didapat|(?:kamu )?hemat|(?:limit|batas) harian",
+    "points": r"(?:jumlah )?poin(?: anda)?|koin(?: shopee)?",
     "tax": r"(?:nilai )?(?:pajak|ppn|pb1|tax)",
     "discount": r"(?:total )?(?:diskon(?: member)?|discount|potongan(?: diskon| member| ongkir)?|voucher|promo|kupon)",
     "fee": r"(?:total )?biaya(?: admin| layanan| transfer| ongkir| aplikasi| penanganan)?|"
@@ -281,7 +282,7 @@ def read_date(rows):
     return day, valid and len(possible) <= 1 and (day is not None or not dates["other_date"])
 
 
-def known_detail(kind, value):
+def known_detail(kind, value, total=None):
     if kind == "private":
         return bool(re.fullmatch(
             r"(?:nama )?(?:kasir|driver|pembayar|pemilik rekening|pengguna|mitra pengemudi|atas nama|diantar oleh)"
@@ -290,6 +291,9 @@ def known_detail(kind, value):
         return bool(re.fullmatch(rf"(?:saldo )?(?:{METHODS}|tunai|cash|saldo|card)", value, re.I))
     if kind == "reference":
         return bool(re.fullmatch(r"[\w-]+", value) and not CURRENCY.search(value) and not DATE_HINT.search(value))
+    if kind == "points":
+        # A currency amount or a points count equal to the total may be a payment.
+        return not CURRENCY.match(value) and parse_amount(value) not in (None, total)
     if kind in ("balance", "cashback"):
         return parse_amount(value) is not None
     if kind in ("fee", "discount", "tax"):
@@ -481,7 +485,13 @@ REVIEW_LABEL = rx(
 POINT_LABELS = r"(?:sumber (?:dana|pembayaran)|metode(?: bayar| pembayaran)?|payment method|pakai|tukar)"
 POINT_LABEL = rx(rf"{POINT_LABELS}[ :=–—]*")
 POINT_SOURCE = rx(rf"{POINT_LABELS}[ :=–—].*\b(?:points?|\w*poin|coins|koin)\b")
-SEND_MONEY = rx(r"bi[ -]?fast|kirim uang|uang terkirim|pindah dana")
+SEND_MONEY = rx(
+    r"(?:jenis transaksi[: ]+)?(?:(?P<menu>bi[ -]?fast|kirim uang|pindah dana)|uang terkirim)"
+    rf"(?: ke .+| berhasil)?(?:[:!. ]|{EMOJI})*")
+GENERIC_SUCCESS = rx(
+    rf"(?:status[: ]+)?(?:(?:transaksi|transaction) )?"
+    rf"(?:berhasil|sukses|selesai|success(?:ful)?|completed)(?:[!. ]|{EMOJI})*")
+REVIEW_SHOP = rx(r"\b(?:cell|cafe|resto(?:ran)?|barbershop)\b")
 STATUS_PREFIX = rx(r"^status transaksi(?=$|[: ])[: ]*")
 METHOD_VALUE = rx(rf"(?:(?:saldo|bank) )?(?:{METHODS})(?: / QRIS)?")
 
@@ -642,13 +652,24 @@ def review_fields(lines, rows, shop):
     return amount if paid and success and payment else None, dates.pop() if len(dates) == 1 else None
 
 
-def review(original, blocked):
+def personal_transfer(rows):
+    return (any(kind == "success" and GENERIC_SUCCESS.fullmatch(value) for kind, value in rows)
+            and not any(kind in ("merchant", "shop") for kind, _ in rows)
+            and any(kind == "recipient" and valid_name(value) and not SHOP.search(value)
+                    and not REVIEW_SHOP.search(value) for kind, value in rows))
+
+
+def review(original, parsed, blocked):
     """Keep a field of an unclear receipt only when nothing on the receipt speaks against it."""
     lines, rows = zip(*review_rows(original)) if original else ((), ())
     name, shop_clear = read_shop(rows, for_review=True)
     shop = name if name and shop_clear and is_shop_name(name, any(kind == "recipient" for kind, _ in rows)) else None
     amount, day = review_fields(lines, rows, shop)
     if blocked or amount is None:
+        return None, shop, day
+    qris = has_qris_payment(rows) or any(
+        kind == "detail" and value.lower().startswith("jenis transaksi") for kind, value in rows)
+    if not qris and personal_transfer(parsed):
         return None, shop, day
     lines = [line for line in original if not ADVICE.fullmatch(line)]
     # The name of a known shop can hold a status word, like "Kafe Error".
@@ -658,8 +679,12 @@ def review(original, blocked):
     if name and not shop and (collapse_ocr_spacing(name).strip(" .-()[]").lower() != "fail"
                               or len(lines) - len(others) != 1):
         others = lines
+    # A bare method or menu item can appear below a QRIS purchase.
+    qris_merchant = qris and shop and any(kind == "merchant" for kind, _ in rows)
     if has_unpaid_status(others) or any(
-            re.search(r"\btransfer\b", line, re.I) or SEND_MONEY.fullmatch(line) for line in others):
+            re.search(r"\btransfer\b", line, re.I)
+            or (match := SEND_MONEY.fullmatch(line)) and not (qris_merchant and match["menu"] == line)
+            for line in others):
         amount = None
     return amount, shop, day
 
@@ -677,17 +702,6 @@ def split_status(first, second):
     return not BLOCKED.fullmatch(first) and not BLOCKED.fullmatch(second)
 
 
-def has_point_source(lines, name):
-    sources = [i for i, line in enumerate(lines) if POINT_SOURCE.match(line)]
-    if len(sources) != 1:
-        return bool(sources)
-    index = sources[0]
-    # Only a shop directly under its label can account for a single points row.
-    return not (index and lines[index] == name and classify(lines[index - 1]) == ("merchant", "")
-                and re.match(r"(?:pakai|tukar) (?:koin|poin) ", name, re.I)
-                and (SHOP.search(name) or name.lower().endswith(" cafe")))
-
-
 def _read_receipt(lines, for_review):
     rows = list(pair_columns(lines))
     name, shop_clear = read_shop(rows)
@@ -698,14 +712,8 @@ def _read_receipt(lines, for_review):
     blocked = bool(BLOCKED.search(status)) or any(split_status(a, b) for a, b in set(pairwise(fragments)))
     amount, paid = (None, False) if blocked else read_payment(rows)
     clear = bool(paid and shop_clear and date_clear and has_purchase(rows, lines, name)
-                 and all(known_detail(kind, value) for kind, value in rows)
-                 and not has_point_source(lines, name))
+                 and all(known_detail(kind, value, amount) for kind, value in rows)
+                 and not any(POINT_SOURCE.match(line) for line in lines))
     if for_review and not clear:
-        # A generic success and a recipient alone can be a personal transfer.
-        personal = (any(kind == "success" and re.fullmatch(r"(?:transaksi )?(?:berhasil|sukses)", value, re.I)
-                        for kind, value in rows)
-                    and not any(kind in ("merchant", "shop") for kind, _ in rows)
-                    and any(kind == "recipient" and valid_name(value) and not SHOP.search(value)
-                            and not re.search(r"\b(?:cell|cafe)\b", value, re.I) for kind, value in rows))
-        amount, name, day = review(lines, blocked or personal)
+        amount, name, day = review(lines, rows, blocked)
     return Receipt(amount, name[:100].rstrip() if name else None, day, clear)

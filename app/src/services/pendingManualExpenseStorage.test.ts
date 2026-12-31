@@ -340,4 +340,95 @@ describe('pendingManualExpenseStorage', () => {
       payload: freshPayload,
     });
   });
+
+  it('falls back to overwriting with an empty string when deleteItemAsync fails so a fresh storage instance loads null after restart', async () => {
+    const store = createMemoryStore();
+    const storage = createPendingManualExpenseStorage(store);
+    const keyA = await derivePendingExpenseAccountKey(SAMPLE_TOKEN_A);
+
+    await storage.save(keyA, SAMPLE_PAYLOAD);
+    store.setItemAsync.mockClear();
+    store.deleteItemAsync.mockRejectedValue(new Error('Keystore delete failed'));
+
+    await expect(storage.clear()).resolves.toBe(true);
+    expect(store.deleteItemAsync).toHaveBeenCalledTimes(2);
+    expect(store.setItemAsync).toHaveBeenCalledWith(
+      PENDING_MANUAL_EXPENSE_STORAGE_KEY,
+      '',
+      { keychainAccessible: 5 }
+    );
+    expect(store.readRaw()).toBe('');
+
+    // Simulate a full app restart with a brand-new storage manager reading the same backing store.
+    const restartedStorage = createPendingManualExpenseStorage(store);
+    await expect(restartedStorage.load(keyA)).resolves.toEqual({
+      ok: true,
+      payload: null,
+    });
+  });
+
+  it('does not resurface a cleared pending expense when both deleteItemAsync and empty-string overwrite fail, and retries clearing on next load', async () => {
+    const store = createMemoryStore();
+    const storage = createPendingManualExpenseStorage(store);
+    const keyA = await derivePendingExpenseAccountKey(SAMPLE_TOKEN_A);
+    const freshPayload: CreateManualExpensePayload = {
+      request_id: '9b1d4e70-2a3c-4f88-9c12-7e6d5c4b3a21',
+      amount: 42000,
+      merchant: 'Kantin Teknik',
+      spent_on: '2026-12-30',
+    };
+
+    await storage.save(keyA, SAMPLE_PAYLOAD);
+
+    // Simulate total transient write failure on clear: both delete and empty-string overwrite reject.
+    const originalDelete = store.deleteItemAsync.getMockImplementation();
+    const originalSet = store.setItemAsync.getMockImplementation();
+    store.deleteItemAsync.mockRejectedValue(new Error('Keystore delete failed'));
+    store.setItemAsync.mockRejectedValue(new Error('Keystore write failed'));
+
+    await expect(storage.clear()).resolves.toBe(false);
+    expect(store.readRaw()).toContain(SAMPLE_PAYLOAD.request_id);
+
+    // While disk clear is still failing, load() must NOT resurface the already-cleared payload.
+    await expect(storage.load(keyA)).resolves.toEqual({
+      ok: true,
+      payload: null,
+    });
+
+    // If a new save() also fails while the deferred clear is pending, the old payload must still not resurface.
+    await expect(storage.save(keyA, freshPayload)).rejects.toThrow(
+      'Keystore write failed'
+    );
+    await expect(storage.load(keyA)).resolves.toEqual({
+      ok: true,
+      payload: null,
+    });
+
+    // Once storage recovers, the next load() wipes the stale disk entry so even a fresh instance reads null.
+    if (originalDelete) {
+      store.deleteItemAsync.mockImplementation(originalDelete);
+    }
+    if (originalSet) {
+      store.setItemAsync.mockImplementation(originalSet);
+    }
+
+    await expect(storage.load(keyA)).resolves.toEqual({
+      ok: true,
+      payload: null,
+    });
+    expect(store.readRaw()).toBeNull();
+
+    const restartedStorage = createPendingManualExpenseStorage(store);
+    await expect(restartedStorage.load(keyA)).resolves.toEqual({
+      ok: true,
+      payload: null,
+    });
+
+    // A subsequent healthy save() works normally again.
+    await storage.save(keyA, freshPayload);
+    await expect(storage.load(keyA)).resolves.toEqual({
+      ok: true,
+      payload: freshPayload,
+    });
+  });
 });

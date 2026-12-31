@@ -54,3 +54,15 @@ class Budget(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
     month: Mapped[str] = mapped_column(String(7), primary_key=True)
     amount: Mapped[int]
+
+
+class Feedback(Base):
+    __tablename__ = "feedback"
+    __table_args__ = (
+        CheckConstraint("rating IN (1, 2, 3, 4, 5)", name="ck_feedback_rating"),
+    )
+
+    request_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    rating: Mapped[int]
+    text: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

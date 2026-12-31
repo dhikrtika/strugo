@@ -368,13 +368,13 @@ def get_expense(
     user: User = Depends(get_current_user),
     db: Session = db_session,
 ):
-    # Release the lookup connection before reading the request body.
-    with db.begin():
-        found = db.scalar(
-            select(Expense.id).where(Expense.user_id == user.id, Expense.id == id)
-        )
+    found = db.scalar(
+        select(Expense.id).where(Expense.user_id == user.id, Expense.id == id)
+    )
     if found is None:
         raise HTTPException(404, "expense_not_found")
+    # As in get_current_user, do not hold a connection while waiting for a thread.
+    db.close()
 
 
 @app.patch(

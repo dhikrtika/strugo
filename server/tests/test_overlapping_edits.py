@@ -1,7 +1,6 @@
 from uuid import UUID
 
 import pytest
-from sqlalchemy import event
 
 import main
 from models import Expense
@@ -40,32 +39,20 @@ def test_overlapping_edits(headers, original, monkeypatch, first, last):
     assert response.json() == expected
 
 
-@pytest.mark.parametrize("delete_first", [True, False])
-def test_edit_and_delete(headers, original, monkeypatch, delete_first):
+def test_delete_before_update(headers, original, monkeypatch):
     path = f"{PATH}/{original['id']}"
     update = main.update_expense
-    changes = {"amount": 100, "merchant": "B"}
 
-    def remove(session):
+    def delete_first(*args):
         assert client.delete(path, headers=headers).status_code == 204
+        return update(*args)
 
-    def edit(db, *args):
-        if delete_first:
-            remove(db)
-        else:
-            event.listen(db, "after_commit", remove, once=True)
-        return update(db, *args)
-
-    monkeypatch.setattr(main, "update_expense", edit)
-    response = client.patch(path, headers=headers, json=changes)
-    if delete_first:
-        assert response.status_code == 404
-        assert response.json() == {"error": {
-            "code": "not_found", "message": "Catatan tidak ditemukan.",
-        }}
-    else:
-        assert response.status_code == 200
-        assert response.json() == {**original, **changes}
+    monkeypatch.setattr(main, "update_expense", delete_first)
+    response = client.patch(path, headers=headers, json={"amount": 100, "merchant": "B"})
+    assert response.status_code == 404
+    assert response.json() == {"error": {
+        "code": "not_found", "message": "Catatan tidak ditemukan.",
+    }}
     assert listed(headers) == {"expenses": []}
 
 

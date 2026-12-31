@@ -16,7 +16,6 @@ from fastapi.responses import JSONResponse
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints, TypeAdapter, ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
@@ -369,25 +368,26 @@ def get_expense(
     user: User = Depends(get_current_user),
     db: Session = db_session,
 ):
-    expense = db.scalar(
-        select(Expense).where(Expense.user_id == user.id, Expense.id == id)
-    )
-    if expense is None:
+    # Release the lookup connection before reading the request body.
+    with db.begin():
+        found = db.scalar(
+            select(Expense.id).where(Expense.user_id == user.id, Expense.id == id)
+        )
+    if found is None:
         raise HTTPException(404, "expense_not_found")
-    # As in get_current_user, do not hold a connection while waiting for a thread.
-    db.close()
-    return expense
 
 
 @app.patch(
     "/v1/expenses/{id}",
+    dependencies=[Depends(get_expense)],
     openapi_extra=request_schema(
         changes_body, anyOf=[{"required": [field]} for field in ExpenseChanges.__annotations__],
     ),
 )
 async def edit_expense(
     request: Request,
-    expense: Expense = Depends(get_expense),
+    id: UUID,
+    user: User = Depends(get_current_user),
     db: Session = db_session,
 ):
     try:
@@ -396,11 +396,10 @@ async def edit_expense(
         return invalid_body(exc)
     if not changes:
         return error_response("validation_error")
-    try:
-        return await run_in_threadpool(update_expense, db, expense, changes)
-    except (StaleDataError, ObjectDeletedError):
-        # DELETE can win before the update or before the post-commit refresh.
-        raise HTTPException(404, "expense_not_found") from None
+    saved = await run_in_threadpool(update_expense, db, user.id, id, changes)
+    if saved is None:
+        raise HTTPException(404, "expense_not_found")
+    return saved
 
 
 @app.delete("/v1/expenses/{id}", status_code=204)

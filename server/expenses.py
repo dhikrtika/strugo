@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, StringConstraints
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -163,12 +163,18 @@ def monthly_summary(db: Session, user_id: int, month: str):
     }
 
 
-def update_expense(db: Session, expense: Expense, changes: ExpenseChanges):
-    db.add(expense)
-    for field, value in changes.items():
-        setattr(expense, field, value)
+def update_expense(db: Session, user_id: int, expense_id: UUID, changes: ExpenseChanges):
+    expense = db.scalar(
+        update(Expense)
+        .where(Expense.user_id == user_id, Expense.id == expense_id)
+        .values(changes)
+        .returning(Expense)
+    )
+    if expense is None:
+        return None
+    result = expense_data(expense)
     db.commit()
-    return expense_data(expense)
+    return result
 
 
 def receipt_for_today(receipt: Receipt, today: date):

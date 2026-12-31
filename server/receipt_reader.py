@@ -487,11 +487,12 @@ POINT_LABELS = r"(?:sumber (?:dana|pembayaran)|metode(?: bayar| pembayaran)?|pay
 POINT_LABEL = rx(rf"{POINT_LABELS}[ :=–—]*")
 POINT_SOURCE = rx(rf"{POINT_LABELS}[ :=–—].*\b(?:points?|\w*poin|coins|koin)\b")
 METHOD_LABEL = r"(?:(?:jenis|tipe|metode)(?: transaksi| pembayaran)?|sumber dana|payment method)[: ]+"
-REVIEW_QRIS = rx(rf"(?:{METHOD_LABEL}(?:\w.* )?|(?:transaksi|pembayaran)(?: via)? )qris\b")
+REVIEW_QRIS = rx(
+    rf"(?:{METHOD_LABEL}(?:\w.* )?|(?:struk|transaksi|pembayaran|no\.? referensi)(?: via| dengan)? )qris\b|nmid\b")
 SEND_MONEY = rx(
     rf"(?:{METHOD_LABEL})?(?:bi[ -]?fast|kirim (?:uang|dana)|pindah dana|uang (?:terkirim|berhasil dikirim))\b")
 GENERIC_SUCCESS = rx(
-    r"(?:status[: ]+)?(?:(?:transaksi|transaction)[: ]+)?(?:anda )?"
+    rf"(?:{EMOJI}| )*(?:status[: ]+)?(?:(?:transaksi|transaction)[: ]+)?(?:anda )?"
     r"(?:berhasil|sukses|selesai|success(?:ful)?|completed)\b")
 REVIEW_SHOP = rx(r"\b(?:cell|cafe|resto(?:ran)?|barbershop)\b")
 STATUS_PREFIX = rx(r"^status transaksi(?=$|[: ])[: ]*")
@@ -669,9 +670,10 @@ def review(original, parsed, blocked):
     amount, day = review_fields(lines, rows, shop)
     if blocked or amount is None:
         return None, shop, day
-    # A QRIS receipt can also show a recipient, transfer menu or advice.
+    # A purchase receipt can also show a recipient, transfer menu or advice.
     qris = has_qris_payment(rows) or any(REVIEW_QRIS.match(line) for line in lines)
-    if not qris and (personal_transfer(parsed) or any(SEND_MONEY.match(line) for line in lines)):
+    shop_purchase = shop and any(kind in ("merchant", "shop") for kind, _ in rows)
+    if not qris and not shop_purchase and (personal_transfer(parsed) or any(SEND_MONEY.match(line) for line in lines)):
         return None, shop, day
     lines = [line for line in original if not ADVICE.fullmatch(line)]
     # The name of a known shop can hold a status word, like "Kafe Error".

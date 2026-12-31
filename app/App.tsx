@@ -262,9 +262,11 @@ export function StrugoApp({
   );
 
   const safeClearPendingStorage = useCallback(() => {
-    void Promise.resolve()
-      .then(() => trackedPendingStorage.clear())
-      .catch(() => false);
+    try {
+      void trackedPendingStorage.clear().catch(() => false);
+    } catch {
+      // Ignore synchronous storage clear failures.
+    }
   }, [trackedPendingStorage]);
 
   const initialSession = useMemo<AuthSession | null | undefined>(() => {

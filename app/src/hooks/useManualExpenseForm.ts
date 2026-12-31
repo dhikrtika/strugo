@@ -169,24 +169,36 @@ export function useManualExpenseForm({
 
   const refreshTodayDate = useCallback(() => {
     const freshToday = getTodayLocalDateRef.current();
-    if (freshToday === todayDateRef.current) {
-      return freshToday;
-    }
+    const todayChanged = freshToday !== todayDateRef.current;
 
-    todayDateRef.current = freshToday;
-    if (mountedRef.current) {
-      setTodayDate(freshToday);
-      if (
-        !isDateEditedRef.current &&
-        !isSubmittingRef.current &&
-        frozenSubmissionRef.current === null
-      ) {
-        spentOnRef.current = freshToday;
-        setSpentOnState(freshToday);
+    if (todayChanged) {
+      todayDateRef.current = freshToday;
+      if (mountedRef.current) {
+        setTodayDate(freshToday);
       }
     }
+
+    if (
+      mountedRef.current &&
+      !isDateEditedRef.current &&
+      !isSubmittingRef.current &&
+      frozenSubmissionRef.current === null &&
+      spentOnRef.current !== freshToday
+    ) {
+      spentOnRef.current = freshToday;
+      setSpentOnState(freshToday);
+    }
+
     return freshToday;
   }, []);
+
+  const unlockFormToIdle = useCallback(() => {
+    isSubmittingRef.current = false;
+    refreshTodayDate();
+    if (mountedRef.current) {
+      setSubmissionStatus('idle');
+    }
+  }, [refreshTodayDate]);
 
   const resetFormState = useCallback(() => {
     formGenerationRef.current += 1;
@@ -341,9 +353,9 @@ export function useManualExpenseForm({
     if (isSubmittingRef.current || frozenSubmissionRef.current !== null) {
       return;
     }
+    isDateEditedRef.current = true;
     const freshToday = refreshTodayDate();
     const freshYesterday = shiftCalendarDate(freshToday, -1);
-    isDateEditedRef.current = true;
     spentOnRef.current = freshYesterday;
     setSpentOnState(freshYesterday);
     setFieldErrors((prev) =>
@@ -453,9 +465,8 @@ export function useManualExpenseForm({
         await pendingExpenseStorage.save(accountKey, payloadToSend);
       } catch {
         if (mountedRef.current && generation === formGenerationRef.current) {
-          isSubmittingRef.current = false;
-          setSubmissionStatus('idle');
           setFormError(PERSIST_PENDING_ERROR_MESSAGE);
+          unlockFormToIdle();
         }
         return;
       }
@@ -491,9 +502,11 @@ export function useManualExpenseForm({
 
       switch (result.kind) {
         case 'aborted':
-          setSubmissionStatus(
-            frozenSubmissionRef.current !== null ? 'uncertain_retry' : 'idle'
-          );
+          if (frozenSubmissionRef.current !== null) {
+            setSubmissionStatus('uncertain_retry');
+          } else {
+            unlockFormToIdle();
+          }
           return;
 
         case 'saved':
@@ -534,7 +547,7 @@ export function useManualExpenseForm({
             result.fieldErrors.request_id ??
               (hasVisibleFieldError ? null : result.message)
           );
-          setSubmissionStatus('idle');
+          unlockFormToIdle();
           return;
         }
 
@@ -543,9 +556,8 @@ export function useManualExpenseForm({
           if (!mountedRef.current || generation !== formGenerationRef.current) {
             return;
           }
-          isSubmittingRef.current = false;
           setFormError(result.message);
-          setSubmissionStatus('idle');
+          unlockFormToIdle();
           onSessionExpired?.(result.message, submittedToken);
           return;
 
@@ -570,7 +582,7 @@ export function useManualExpenseForm({
               return;
             }
             setFormError(result.message);
-            setSubmissionStatus('idle');
+            unlockFormToIdle();
           }
           return;
       }
@@ -596,6 +608,7 @@ export function useManualExpenseForm({
     pendingExpenseStorage,
     requestTimeoutMs,
     resetFormState,
+    unlockFormToIdle,
   ]);
 
   const yesterdayDate = shiftCalendarDate(todayDate, -1);

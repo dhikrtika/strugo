@@ -23,7 +23,6 @@ from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.routing import get_route_path
 
 from auth import (
-    check_session,
     create_session,
     get_current_user,
     get_or_create_user,
@@ -244,7 +243,6 @@ def logout(
     token_hash: str = Depends(get_session_hash),
     db: Session = db_session,
 ):
-    lock_expenses(db, user.id)
     db.execute(
         delete(LoginSession).where(
             LoginSession.user_id == user.id, LoginSession.token_hash == token_hash
@@ -384,7 +382,6 @@ def get_expense(
     expense = db.scalar(
         select(Expense).where(Expense.user_id == user.id, Expense.id == id)
     )
-    check_session(db, user.id)
     if expense is None:
         raise HTTPException(404, "expense_not_found")
     # As in get_current_user, do not hold a connection while waiting for a thread.
@@ -409,18 +406,11 @@ async def edit_expense(
         return invalid_body(exc)
     if not changes:
         return error_response("validation_error")
-
-    def save():
-        user_id = expense.user_id
-        try:
-            return update_expense(db, expense, changes)
-        except (StaleDataError, ObjectDeletedError):
-            # Distinguish account deletion from deletion of just this expense.
-            db.rollback()
-            check_session(db, user_id)
-            raise HTTPException(404, "expense_not_found") from None
-
-    return await run_in_threadpool(save)
+    try:
+        return await run_in_threadpool(update_expense, db, expense, changes)
+    except (StaleDataError, ObjectDeletedError):
+        # DELETE can win before the update or before the post-commit refresh.
+        raise HTTPException(404, "expense_not_found") from None
 
 
 @app.delete("/v1/expenses/{id}", status_code=204)

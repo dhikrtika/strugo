@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, select
+from sqlalchemy import event, inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 
 import main
@@ -41,6 +41,17 @@ def populate(db, sub):
 def invalid(response):
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "invalid_session"
+
+
+def test_account_tables(db):
+    schema = inspect(engine)
+    owned = {
+        table for table in schema.get_table_names()
+        if any(column["name"] == "user_id" for column in schema.get_columns(table))
+    }
+    assert owned == {"login_sessions", "expenses", "budgets"}, (
+        "Add each new table with a user_id column to account deletion."
+    )
 
 
 def test_delete_only_own_account(db):
@@ -134,7 +145,7 @@ def test_two_deletes(db):
 
     with listen("before_cursor_execute", wait), ThreadPoolExecutor(2) as pool:
         responses = list(pool.map(lambda h: client.delete(ACCOUNT, headers=h), [headers] * 2))
-    assert sorted(r.status_code for r in responses) in ([204, 401], [204, 204])
+    assert sorted(r.status_code for r in responses) == [204, 401]
     assert not any(snapshot().values())
 
 
@@ -157,7 +168,7 @@ def paused_request(send, monkeypatch, function=None):
             assert resume.wait(5)
 
     def before_sql(conn, cursor, sql, *args):
-        if is_lock(sql):
+        if is_lock(sql) or sql.startswith("DELETE FROM login_sessions"):
             pause()
 
     if function:
@@ -219,6 +230,42 @@ def test_login_after_delete_without_replacement(db, monkeypatch):
     invalid(client.get(SUMMARY, headers=old))
 
 
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="Requires PostgreSQL row locks")
+@pytest.mark.parametrize("expired", [False, True], ids=["user_lock", "cleanup_order"])
+def test_login_during_account_delete(db, monkeypatch, expired):
+    old = populate(db, "owner")
+    if expired:
+        db.add(LoginSession(
+            user_id=db.scalar(select(User.id)), token_hash=hash_token("expired"),
+            expires_at=utc_now() - timedelta(days=1),
+        ))
+        db.commit()
+    monkeypatch.setattr(main, "verify_google_token", AsyncMock(return_value="owner"))
+    deleting, signing_in = Event(), Event()
+
+    def overlap(conn, cursor, sql, *args):
+        # Deletion holds the user row. If login already deleted the expired
+        # session when it asks for that row, the two requests will deadlock.
+        if not deleting.is_set():
+            if sql.startswith("DELETE FROM login_sessions"):
+                deleting.set()
+                assert signing_in.wait(5)
+        elif is_lock(sql) or sql.startswith("INSERT INTO login_sessions"):
+            signing_in.set()
+
+    with listen("before_cursor_execute", overlap), ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(client.delete, ACCOUNT, headers=old)
+        assert deleting.wait(5)
+        response = client.post("/v1/auth/google", json={"id_token": "fake"})
+        assert pending.result(timeout=5).status_code == 204
+    assert response.status_code == 200
+    fresh = {"Authorization": "Bearer " + response.json()["token"]}
+    invalid(client.get(SUMMARY, headers=old))
+    assert client.get(SUMMARY, headers=fresh).json() == {
+        "month": "2026-12", "budget": None, "total": 0, "remaining": None,
+    }
+
+
 @pytest.mark.parametrize("delete_first", [True, False])
 @pytest.mark.parametrize("kind", ["manual", "receipt", "budget", "edit", "delete", "logout", "login"])
 def test_overlapping_write(db, monkeypatch, kind, delete_first):
@@ -264,6 +311,11 @@ def test_overlapping_write(db, monkeypatch, kind, delete_first):
                 "month": "2026-12", "budget": None, "total": 0, "remaining": None,
             }
             assert client.delete(ACCOUNT, headers=fresh).status_code == 204
+        elif kind == "edit":
+            assert response.status_code == 404
+            assert response.json()["error"]["code"] == "not_found"
+        elif kind == "logout":
+            assert response.status_code == 204
         else:
             invalid(response)
         assert snapshot() == keep

@@ -12,6 +12,13 @@ from config import Settings
         "MARK-invalid",
         "postgresql+psycopg://strugo:MARKa@MARKb@127.0.0.1:5432/strugo",
         "postgresql+psycopg://strugo:MARKa@b:MARKc@127.0.0.1:5432/strugo",
+        "postgresql+psycopg://strugo:MARKa@MARKb/c@127.0.0.1:5432/strugo",
+        "postgresql+psycopg://strugo:MARKa@MARKb?c@127.0.0.1:5432/strugo",
+        "postgresql+psycopg://strugo:MARKa@MARKb:1/c@127.0.0.1:5432/strugo",
+        "postgresql+psycopg://strugo:MARKa@[MARKb]@127.0.0.1:5432/strugo",
+        "postgresql+psycopg://strugo:MARKa@[MARKb]/c@127.0.0.1:5432/strugo",
+        "postgresql+psycopg://strugo:MARKa@MARKb,c/d@127.0.0.1:5432/strugo",
+        "postgresql+psycopg://strugo:MARKa@?MARKb=c@127.0.0.1:5432/strugo",
     ],
 )
 def test_invalid_database_url_hides_credentials(address):
@@ -26,6 +33,7 @@ def test_invalid_database_url_hides_credentials(address):
     "address",
     [
         "sqlite:////tmp/strugo@test.db",
+        "sqlite:///db@home@local.db",
         "sqlite:///strugo.db",
         "sqlite:///:memory:",
         "sqlite://",
@@ -34,7 +42,7 @@ def test_invalid_database_url_hides_credentials(address):
         "postgresql+psycopg:///strugo?host=/tmp/pg@local",
         "postgresql+psycopg://[::1]:5432/strugo",
         "postgresql+psycopg:///strugo?host=one:5432&host=two:5433",
-        "postgresql+psycopg://localhost/db@home?application_name=a@b&sslmode=require",
+        "postgresql+psycopg://localhost/db@home?application_name=a%40b&sslmode=require",
     ],
 )
 def test_database_url_is_preserved(address):

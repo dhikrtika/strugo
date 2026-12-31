@@ -15,11 +15,11 @@ class Settings(BaseSettings):
     @classmethod
     def validate_database_url(cls, value: str) -> str:
         try:
-            host = make_url(value).host
+            backend = make_url(value).get_backend_name()
         except (ArgumentError, ValueError):
             pass
         else:
-            if not host or "@" not in host:
+            if backend != "postgresql" or value.count("@") <= 1:
                 return value
         raise ValueError(
             "DATABASE_URL tidak valid. Karakter khusus dalam kata sandi harus "

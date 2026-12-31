@@ -673,6 +673,11 @@ def review(original, parsed, blocked):
     # A purchase receipt can also show a recipient, transfer menu or advice.
     qris = has_qris_payment(rows) or any(REVIEW_QRIS.match(line) for line in lines)
     shop_purchase = shop and any(kind in ("merchant", "shop") for kind, _ in rows)
+    # A name directly below its label can confirm a purchase without filling the shop field.
+    if ("merchant", "") in rows and not any(kind == "recipient" for kind, _ in parsed):
+        merchant, clear = read_shop(parsed)
+        shop_purchase = (clear and merchant and is_shop_name(merchant, False) and not SEND_MONEY.match(merchant)
+                         and any(row == ("merchant", "") and line == merchant for row, line in zip(rows, lines[1:])))
     if not qris and not shop_purchase and (personal_transfer(parsed) or any(SEND_MONEY.match(line) for line in lines)):
         return None, shop, day
     lines = [line for line in original if not ADVICE.fullmatch(line)]

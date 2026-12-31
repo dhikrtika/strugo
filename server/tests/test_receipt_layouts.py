@@ -645,6 +645,31 @@ def test_shop_purchase_keeps_amount_with_transfer_menu(heading):
     assert preview(f"{heading}\nTotal Rp25.000\nTanggal: 12 Mar 2026").amount == 25000
 
 
+@pytest.mark.parametrize("label", ["Merchant", "Nama Merchant:", "Dibayar ke"])
+@pytest.mark.parametrize("name", ["Mixue", "Starbucks", "KFC", "Lawson"])
+@pytest.mark.parametrize("menu", ["Kirim Uang", "Kirim uang ke semua bank gratis", "BI-FAST"])
+def test_shop_below_merchant_label_keeps_only_amount(label, name, menu):
+    text = f"Pembayaran Berhasil\n{label}\n{name}\n{menu}\nTotal Rp25.000"
+    result = preview(text)
+    assert result.amount == 25000 and result.merchant is None
+    assert not result.is_clear and not read_receipt(text).is_clear
+
+
+def test_shop_below_toko_label_keeps_amount():
+    result = preview("Transaksi Berhasil\nToko\nKopi Uji\nKirim Uang\nTotal Rp25.000")
+    assert result.amount == 25000 and result.merchant is None and not result.is_clear
+
+
+@pytest.mark.parametrize("heading", [
+    "Transaksi Berhasil\nKe: Kopi Uji\nKirim Uang", "Kirim Uang\nBerhasil\nKe: Kopi Rani",
+    "Kirim Uang\nBerhasil\nMerchant: BCA", "Kirim Uang\nBerhasil\nMerchant\nMixue\nKe: Rani",
+    "Kirim Uang\nBerhasil\nMerchant\nUnknown", "Berhasil\nMerchant\nBI-FAST",
+    "Kirim Uang\nBerhasil\nMerchant\nRef\nMixue\nABC",
+])
+def test_transfer_needs_a_clear_shop_to_keep_amount(heading):
+    assert preview(f"{heading}\nTotal Rp25.000").amount is None
+
+
 @pytest.mark.parametrize("detail", [
     "Gunakan BI-FAST untuk kirim uang", "Ke: BCA", "Kirim Uangnya Lusa",
     "Merchant\nKirim Uang Cell", "Penerima\nKirim Uang Cell", "Penerima: Toko Pindah Dana",

@@ -17,7 +17,9 @@ uv run fastapi dev main.py --no-proxy-headers
 
 Isi `GOOGLE_CLIENT_ID` di `.env` dengan ID klien OAuth Google untuk server Strugo. Server memakainya untuk memastikan token Google ditujukan ke Strugo.
 
-Buka http://127.0.0.1:8000/health. Hasilnya `{"status":"ok"}`. Dokumentasi API ada di http://127.0.0.1:8000/docs.
+Buka http://127.0.0.1:8000/health. Hasilnya `{"status":"ok"}`.
+
+Dokumentasi API di http://127.0.0.1:8000/docs hanya muncul jika `API_DOCS=true`. Kalau masih memakai `.env` lama, tambahkan baris `API_DOCS=true` untuk melihat dokumentasi di komputermu. Di server publik, atur `API_DOCS=false`.
 
 Setiap proses server menghitung batas terpisah per 60 detik per alamat IP (per jaringan `/64` untuk IPv6). Batasnya 60 permintaan untuk `POST /v1/receipts/read` dan 10 untuk `POST /v1/feedback`. Sebelum online di balik proxy, atur server agar hanya menerima alamat IP asli pengguna dari proxy tepercaya. Matikan log akses proxy untuk masukan agar alamat IP tidak tercatat.
 

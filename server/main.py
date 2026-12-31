@@ -7,6 +7,7 @@ from math import ceil
 from threading import Lock
 from time import monotonic
 from typing import Annotated
+from urllib.parse import unquote
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Request, Response
@@ -28,6 +29,7 @@ from auth import (
     get_session_hash,
     verify_google_token,
 )
+from config import settings
 from database import db_session
 from expenses import (
     BudgetRequest,
@@ -44,9 +46,10 @@ from expenses import (
     save_receipt,
     update_expense,
 )
+from feedback import FeedbackRequest, save_feedback
 from models import Expense, LoginSession, User
 
-app = FastAPI(title="Strugo")
+app = FastAPI(title="Strugo", openapi_url="/openapi.json" if settings.api_docs else None)
 logger = logging.getLogger(__name__)
 
 ERRORS = {
@@ -140,8 +143,9 @@ def rate_limit_key(ip: str | None) -> str | None:
 
 
 class ReadLimit:
-    def __init__(self, clock=monotonic, max_clients=10000):
+    def __init__(self, clock=monotonic, max_clients=10000, per_minute=60):
         self.clock = clock
+        self.per_minute = per_minute
         self.max_clients = max_clients
         self.clients = OrderedDict()
         self.lock = Lock()
@@ -162,7 +166,7 @@ class ReadLimit:
             times = self.clients.setdefault(key, deque())
             while times and times[0] <= now - 60:
                 times.popleft()
-            if len(times) >= 60:
+            if len(times) >= self.per_minute:
                 return max(1, ceil(times[0] + 60 - now))
             times.append(now)
             self.clients.move_to_end(key)
@@ -171,13 +175,29 @@ class ReadLimit:
 
 READ_PATH = "/v1/receipts/read"
 read_limit = ReadLimit()
+FEEDBACK_PATH = "/v1/feedback"
+feedback_limit = ReadLimit(per_minute=10)
+
+
+def exclude_feedback_access(record):
+    # Uvicorn includes the client address in its access log.
+    args = record.args
+    if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+        path = unquote(args[2].partition("?")[0]).rstrip("/")
+        return not path.endswith(FEEDBACK_PATH)
+    return True
+
+
+logging.getLogger("uvicorn.access").addFilter(exclude_feedback_access)
 
 
 @app.middleware("http")
 async def handle_server_error(request: Request, call_next):
     try:
-        if request.method == "POST" and get_route_path(request.scope) == READ_PATH:
-            wait = read_limit.retry_after(request.client.host if request.client else None)
+        limits = {READ_PATH: read_limit, FEEDBACK_PATH: feedback_limit}
+        limit = limits.get(get_route_path(request.scope))
+        if request.method == "POST" and limit:
+            wait = limit.retry_after(request.client.host if request.client else None)
             if wait:
                 return error_response("too_many_requests", headers={"Retry-After": str(wait)})
         response = await call_next(request)
@@ -231,6 +251,7 @@ def logout(
 
 
 read_body = TypeAdapter(ReadRequest)
+feedback_body = TypeAdapter(FeedbackRequest)
 receipt_body = TypeAdapter(ReceiptRequest)
 expense_body = TypeAdapter(ExpenseRequest)
 changes_body = TypeAdapter(ExpenseChanges)
@@ -266,7 +287,7 @@ def checked_json(raw: bytes) -> bytes:
     return raw
 
 
-def invalid_body(exc: ValidationError):
+def invalid_body(exc: ValidationError, **overrides):
     messages = {
         "request_id": "Gunakan UUID yang valid.",
         "text": "Isi teks struk dengan 1 sampai 10000 karakter.",
@@ -275,6 +296,7 @@ def invalid_body(exc: ValidationError):
         "amount": "Isi nominal dengan angka bulat dari 1 sampai 1000000000.",
         "merchant": "Isi nama toko dengan 1 sampai 100 karakter tanpa karakter NUL.",
         "spent_on": "Gunakan tanggal yang valid dalam format YYYY-MM-DD.",
+        **overrides,
     }
     fields = {}
     for problem in exc.errors(include_input=False):
@@ -282,6 +304,19 @@ def invalid_body(exc: ValidationError):
             field = problem["loc"][0]
             fields[field] = messages[field]
     return error_response("validation_error", fields=fields)
+
+
+@app.post(FEEDBACK_PATH, status_code=201, openapi_extra=request_schema(feedback_body))
+async def submit_feedback(request: Request):
+    try:
+        body = feedback_body.validate_json(checked_json(await request.body()))
+    except ValidationError as exc:
+        return invalid_body(
+            exc,
+            rating="Isi penilaian dengan angka bulat dari 1 sampai 5.",
+            text="Isi masukan maksimal 500 karakter tanpa karakter NUL.",
+        )
+    return await run_in_threadpool(save_feedback, body)
 
 
 @app.post(READ_PATH, openapi_extra=request_schema(read_body))

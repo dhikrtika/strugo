@@ -16,6 +16,7 @@ Status: disepakati berdua pada 28 Desember 2026 ([issue #1](https://github.com/d
 |---|---|
 | `POST /v1/auth/google` | Login |
 | `DELETE /v1/auth/session` | Keluar |
+| `POST /v1/feedback` | Kirim masukan tanpa login |
 | `POST /v1/receipts/read` | Baca struk tanpa login |
 | `POST /v1/receipts` | Baca struk dan simpan pengeluaran |
 | `GET /v1/expenses?month=YYYY-MM` | Daftar pengeluaran |
@@ -75,7 +76,7 @@ Balasan 200:
 
 `token` adalah token acak buatan server, bukan token Google. Masa berlakunya 30 hari sejak login dan tidak diperpanjang otomatis. App menyimpannya di penyimpanan aman HP.
 
-Semua alamat selain `POST /v1/auth/google` dan `POST /v1/receipts/read` butuh header ini:
+Semua alamat selain `POST /v1/auth/google`, `POST /v1/receipts/read` dan `POST /v1/feedback` butuh header ini:
 
 ```http
 Authorization: Bearer contoh-token-sesi-acak
@@ -86,6 +87,34 @@ Untuk alamat yang butuh login, jika header tidak ada atau token salah atau kedal
 ### `DELETE /v1/auth/session`
 
 Kiriman tanpa isi, hanya alamat di atas dan header `Authorization`. Balasan 204, tanpa isi. Hanya sesi di HP ini yang berakhir. App selalu menghapus token dari HP, juga saat balasannya 401 atau tidak ada internet.
+
+## Kirim masukan
+
+### `POST /v1/feedback`
+
+Tidak perlu login. Server mengabaikan `Authorization` dan tidak mengaitkan masukan dengan akun.
+
+```json
+{
+  "request_id": "79b58582-84d7-44d4-8ff2-165c450e05fe",
+  "rating": 5,
+  "text": "Tolong tambahkan pilihan bulan."
+}
+```
+
+- App membuat satu UUID baru untuk setiap masukan. Saat mencoba lagi, pakai UUID yang sama.
+- `rating` wajib berupa angka bulat 1 sampai 5. Nilai seperti `"5"`, `5.0` dan `true` ditolak.
+- `text` boleh tidak dikirim. Jika tidak ada, `null`, kosong atau hanya spasi, server menyimpan `null`. Maksimal 500 karakter, termasuk spasi. Emoji dan baris baru boleh, karakter NUL dan Unicode yang rusak ditolak.
+
+Balasan 201 untuk kiriman pertama dan setiap kiriman ulang yang valid:
+
+```json
+{"request_id": "79b58582-84d7-44d4-8ff2-165c450e05fe"}
+```
+
+Server hanya menyimpan `request_id`, `rating`, `text` dan waktu penerimaan pertama dalam UTC. Jika UUID sama, isi pertama tetap tersimpan meski kiriman berikutnya berbeda atau datang bersamaan.
+
+Batasnya 10 permintaan per 60 detik per alamat IP (per jaringan `/64` untuk IPv6), termasuk kiriman ulang. Batas ini terpisah dari baca struk. Jika mendapat 429, tunggu sesuai jumlah detik di header `Retry-After`.
 
 ## Kirim teks struk
 
@@ -335,7 +364,7 @@ Bentuk `error` selalu sama. `message` boleh langsung ditampilkan app. `fields` h
 | 409 | `possible_duplicate` | Struk mirip data yang sudah ada | Tanya pengguna |
 | 422 | `amount_not_found` | Khusus `POST /v1/receipts`, struk tidak jelas, tanggalnya dua hari atau lebih setelah `today`, atau nominal tidak terbaca atau di luar rentang 1 sampai 1000000000 | Buka form isian |
 | 422 | `validation_error` | Isian salah atau JSON rusak | Tampilkan pesan di kolomnya. Jika `text` yang salah, buka form isian |
-| 429 | `too_many_requests` | Batas permintaan `POST /v1/receipts/read` terlewati | Tampilkan pesan, jangan buang struk, beri pilihan coba lagi atau isi form |
+| 429 | `too_many_requests` | Batas baca struk atau kirim masukan terlewati | Tampilkan pesan, pertahankan isi dan beri pilihan coba lagi. Untuk struk, tawarkan juga isi form |
 | 500 | `server_error` | Server bermasalah, termasuk saat Google tidak bisa dihubungi | Tampilkan `message` dan tombol coba lagi |
 
 - Khusus `possible_duplicate`, ada kolom tambahan `expense` di luar `error`. Contohnya ada di bagian struk yang sama.

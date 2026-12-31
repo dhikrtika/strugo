@@ -3,6 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
+from functools import cache
 from itertools import pairwise
 
 
@@ -51,7 +52,9 @@ BLOCKED = rx(
     r"pembatalan|kembali dana|koreksi kredit|batas pembayaran|payment deadline|nota sementara|proforma|"
     r"isi ulang|(?:tambah|penambahan) saldo|(?:tarik|penarikan) (?:saldo|dana)|cash ?out|withdrawal|"
     r"terima (?:uang|dana|transfer|pembayaran)|(?:dana|transfer|pembayaran|uang|qris) diterima|saldo (?:masuk|bertambah)|"
-    r"pemasukan|incoming|refund|pengembalian|dikembalikan|reversal|void|retur|top[ -]?up|isi saldo|"
+    r"pemasukan|incoming|refund(?:ed)?|pengembalian|reversal|void|retur|top[ -]?up|isi saldo|"
+    # OCR can break the word in the middle of a refund notice.
+    r"(?:dana|uang|saldo) (?:sudah|telah) k ?e ?m ?b ?a ?l ?i|d ?i ?k ?e ?m ?b ?a ?l ?i ?k ?a ?n|kembali ke saldo|"
     r"saldo berhasil ditambahkan|(?:tarik|penarikan) tunai|setor(?:an| tunai)|pencairan|gaji|"
     r"(?:dana|uang|transfer) masuk|diterima dari|menerima uang|"
     r"gagal|(?:di)?batal(?:kan)?|menunggu|menanti|pending|failed|unsuccessful|(?:di|ter)tunda|ditangguhkan|"
@@ -81,7 +84,7 @@ STORED_VALUE = (
 WALLET_OR_CARD = rx(rf"\b(?:{STORED_VALUE})\b")
 METHODS = (
     r"qris|kartu(?: debit| kredit)?|(?:debit|credit) card|debit(?: bca)?|"
-    rf"ovo (?:cash|points)|{STORED_VALUE}|bca|mandiri|bri|bni|seabank")
+    rf"ovo cash|{STORED_VALUE}|bca|mandiri|bri|bni|seabank")
 TENDER = rx(
     rf"(?:(?:di)?bayar (?:dengan |via |pakai |menggunakan )?|paid (?:with |by )?)?"
     rf"({METHODS})(?=$|[ :=–—]|rp|idr)[ :=–—]*(.*)")
@@ -161,7 +164,7 @@ def parse_date(value):
         return None
 
 
-def valid_name(value):
+def valid_name(value, *, allow_transfer=False):
     if not value.isprintable() or re.search(r"[:=/@*•●#+!]|xx|\d[.,]\d", value, re.I):
         return False
     words = value.replace("_", " ")
@@ -174,7 +177,8 @@ def valid_name(value):
         and not CURRENCY.search(value) and not HEADER.fullmatch(value) and not SUCCESS.fullmatch(value)
         and not WALLET_OR_CARD.search(words)
         and not TENDER.fullmatch(value) and not LABEL.match(value) and not ADVICE.fullmatch(value)
-        and not re.search(r"\b(?:total|transaksi|status|metode|pembayaran|transfer|jumlah|bank|cashback|promo)\b",
+        and (allow_transfer or not re.search(r"\btransfer\b", value, re.I))
+        and not re.search(r"\b(?:total|transaksi|status|metode|pembayaran|jumlah|bank|cashback|promo)\b",
                           value, re.I)
     )
 
@@ -207,7 +211,7 @@ def classify(line):
 
 def pair_columns(lines):
     # OCR can put several labels first, followed by a column of their values.
-    rows = [classify(line) for line in lines]
+    rows = list(map(cache(classify), lines))
     index = 0
     while index < len(rows):
         kind, value = rows[index]
@@ -235,16 +239,15 @@ def pair_columns(lines):
             index = end
 
 
-def read_shop(rows):
+def read_shop(rows, *, for_review=False):
     labels = {value.removeprefix("- ") for kind, value in rows if kind in ("merchant", "recipient")}
     shops = [value for kind, value in rows if kind == "shop"]
-    if any(kind == "recipient" for kind, _ in rows) and any(
-        RIDE.fullmatch(value) for kind, value in rows if kind in ("header", "shop")
-    ):
+    recipient = any(kind == "recipient" for kind, _ in rows)
+    if recipient and any(RIDE.fullmatch(value) for kind, value in rows if kind in ("header", "shop")):
         return None, False
     if labels:
         name = next(iter(labels))
-        if len(labels) == 1 and valid_name(name):
+        if len(labels) == 1 and valid_name(name, allow_transfer=for_review and not recipient):
             return name, not shops
     elif len(shops) == 1:
         index = rows.index(("shop", shops[0]))
@@ -438,7 +441,7 @@ NOT_PAID = rx(
     BLOCKED.pattern + r"|\b(?:(?:di|ke|ter?)?(?:refund|cancel|void|retur|revers|reject)\w*|(?:di|ter)?batal(?:kan)?|"
     r"tertolak|(?:di|ter)(?:tahan|jadwal\w*)|charge ?back|timed?[ -]?out|bukan(?: [a-z]+)? bukti|"
     r"fail(?:ure|ing)?|processing|in progress|declining|aborted|incomplete|on hold|disputed|overdue|error|"
-    rf"(?:{TX_WORD}|(?:di)?bayar) sebagian|open bill)\b")
+    rf"(?:{TX_WORD}|(?:di)?bayar) sebagian|open bill|split bill|patungan|bagi tagihan)\b")
 STATUS_ROW = rx(rf"\W*(?:(?:{TX_WORD}|pesanan|order|info) )?status\b|.*\bdana(?: [a-z]+)? ?kembali\b")
 NO_NAME = rx(
     r"(?:(?:data|info(?:rmasi)?|merchant|toko) )?(?:(?:tidak|tak|belum|tanpa|no|not|sedang)\b.*|proses|"
@@ -456,33 +459,117 @@ REFERENCE_ID = re.compile(r"[A-Za-z][\w-]*|\d+(?:-\d+)*|[A-Z]{1,2} \d{1,15}")
 BARE_ID = rx(rf"(?:0\d+|\d{{7,}})(?: *{EMOJI}+)?")
 PAYMENTS = AMOUNTS - {"count", "unit", "cash", "change", "remaining"}
 
+# Extra QRIS labels are for review only. Keep the original rows for the save decision.
+DETAIL_ID = rx(
+    r"(?:rrn(?: \(retrieval reference number\))?|merchant pan|no\.? referensi qris)[: ]+\d+|"
+    r"(?:id merchant(?: \(mid\))?|terminal id|id terminal|no\.? resi */ *trx id|reff? id)[: ]+[a-z0-9-]+|"
+    r"order id[: ]+ord-\d+|no\.? referensi[: ]+\d+qrs\d+")
+DETAIL = rx(
+    r"bri */ *brimo|biaya termasuk ppn \(apabila dikenakan/ada\)|jenis transaksi[: ]+(?:qris bayar|pembayaran qris)|"
+    r"(?:sumber dana|no\.? rekening)[: ]+(?:[a-z ]{1,40} -? ?)?\d{0,6} ?(?:[*x•]{2,8} ?){1,3}\d{2,4}|"
+    r"lokasi[: ]+[a-z .'-]{2,50}, *\d{5}, *id|layanan pelanggan ovo[: ]+1-\d{3}-\d{3}|"
+    r"ovo points didapat[: ]+\+\d+ points|gopay coins[: ]+\+\d+")
+NOT_SHOP = rx(r"(?:halo|nama sumber dana|pengakuisisi|acquirer|id merchant|merchant pan|terminal id|rrn|bank)\b")
+EXTRA_LABEL = rx(
+    r"(?:status(?: transaksi)?|nama sumber dana|no\.? rekening|rrn(?: \(retrieval reference number\))?|"
+    r"merchant pan|id merchant(?: \(mid\))?|terminal id|id terminal|no\.? resi */ *trx id|"
+    r"no\.? referensi qris|order id|lokasi|ovo points didapat|layanan pelanggan ovo|jenis transaksi) *:?")
+REVIEW_LABEL = rx(
+    r"(?:(?P<total>nominal */ *total bayar)|(?P<nominal>nominal transaksi)|(?P<subtotal>harga(?: */ *pembelian)?)|"
+    r"(?P<fee>biaya(?: admin| transaksi)?)|(?P<discount>diskon|voucher)|(?P<coins>koin shopee|gopay coins)|"
+    r"(?P<generic>tanggal(?: *& *waktu)?)|(?P<clock>jam|waktu))(?=$|[: ])[: ]*")
+POINT_LABELS = r"(?:sumber (?:dana|pembayaran)|metode(?: bayar| pembayaran)?|payment method|pakai|tukar)"
+POINT_LABEL = rx(rf"{POINT_LABELS}[ :=–—]*")
+POINT_SOURCE = rx(rf"{POINT_LABELS}[ :=–—].*\b(?:points?|\w*poin|coins|koin)\b")
+STATUS_PREFIX = rx(r"^status transaksi(?=$|[: ])[: ]*")
+METHOD_VALUE = rx(rf"(?:(?:saldo|bank) )?(?:{METHODS})(?: / QRIS)?")
+
+
+def review_row(line):
+    if line.lower() == "ovo points" or POINT_SOURCE.match(line):
+        return "invalid", line
+    if (DETAIL_ID.fullmatch(line) or DETAIL.fullmatch(line)) and not CURRENCY.search(line):
+        return "detail", line
+    if NOT_SHOP.match(line):
+        return "unknown", line
+    if match := REVIEW_LABEL.match(line):
+        kind, value = match.lastgroup, line[match.end():]
+        if kind == "coins":
+            signed = re.fullmatch(r"[-−] ?\d{1,6}", value) or re.match(r"[-−] ?(?:rp|idr)", value, re.I)
+            return ("discount" if signed else "invalid"), value
+        if not value or kind in ("total", "nominal", "subtotal") or (kind == "clock" and CLOCK.fullmatch(value)):
+            return kind, value
+        if kind == "generic" and DATE.fullmatch(stamp := value.replace(" - ", " ")):
+            return "generic", stamp
+        if kind in ("fee", "discount") and re.match(r"[-−+]? *(?:rp|idr)", value, re.I):
+            return kind, value
+    kind, value = classify(STATUS_PREFIX.sub("Status: ", line))
+    if kind == "tx" and re.match(r"(?:tanggal|tgl\.?) pesanan\b", line, re.I):
+        return "other_date", value
+    return ("invalid" if kind in ("fee", "discount") and value else kind), value
+
+
+def can_join(kind, after):
+    if LABEL.fullmatch(after) or EXTRA_LABEL.fullmatch(after) or REVIEW_LABEL.fullmatch(after):
+        return False
+    return (kind in ("detail", "success", "clock")
+            or kind in ("merchant", "recipient") and (" " in after or SHOP.search(after))
+            and valid_name(after, allow_transfer=kind == "merchant")
+            or kind == "reference" and REFERENCE_ID.fullmatch(after)
+            or kind in ("source", "method") and METHOD_VALUE.fullmatch(after)
+            or kind in ("generic", "date", "tx", "other_date") and DATE.fullmatch(after.replace(" - ", " "))
+            or (kind in AMOUNTS or kind in ("fee", "discount")) and MONEY.fullmatch(after.lstrip("+-− ")))
+
+
+def review_rows(lines):
+    # Keep unmatched labels visible. Never infer a column of values in an unclear receipt.
+    parse = cache(review_row)
+    source = pairwise([*lines, ""])
+    pending = False
+    for line, after in source:
+        kind, value = parse(line)
+        label = not value or EXTRA_LABEL.fullmatch(line) or POINT_LABEL.fullmatch(line)
+        if after and label:
+            joined = f"{line} {after}"
+            candidate, field = parse(joined)
+            if candidate == "invalid" and POINT_LABEL.fullmatch(line):
+                kind = "invalid"
+            elif (not pending or candidate == "detail") and can_join(candidate, after):
+                next(source)
+                line, kind, value = joined, candidate, field
+                label = False
+        pending = label and kind not in ("tender", "qris")
+        yield line, ("header", line) if kind in ("tender", "qris") and not value else (kind, value)
+
 
 def collapse_ocr_spacing(text: str) -> str:
     return OCR_SPACED.sub(lambda match: re.sub(r"[ .-]+", "", match.group(0)), text)
 
 
 def read_receipt(text: str, *, for_review=False) -> Receipt:
+    def normalized_rows(text):
+        return [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+
     spaced, count = CONTROLS.subn(" ", text)
-    receipt = _read_receipt(spaced, for_review)
-    if not count:
+    lines = normalized_rows(spaced)
+    receipt = _read_receipt(lines, for_review)
+    if not count or lines == (other := normalized_rows(CONTROLS.sub("", text))):
         return receipt
     # Spaces keep digits apart, but can hide words like REFUND.
-    joined = _read_receipt(CONTROLS.sub("", text), for_review)
+    joined = _read_receipt(other, for_review)
     clear = (receipt.is_clear and joined.is_clear and receipt.amount == joined.amount
              and receipt.spent_on == joined.spent_on)
     if for_review and not clear:
-        return Receipt(
-            receipt.amount if receipt.amount == joined.amount else None,
-            receipt.merchant if receipt.merchant == joined.merchant else None,
-            receipt.spent_on if receipt.spent_on == joined.spent_on else None,
-        )
+        return Receipt(receipt.amount if receipt.amount == joined.amount else None,
+                       receipt.merchant if receipt.merchant == joined.merchant else None,
+                       receipt.spent_on if receipt.spent_on == joined.spent_on else None)
     return replace(receipt, is_clear=clear)
 
 
 def has_unpaid_status(lines):
     # A word with spaced letters can stand next to another one or continue on the next line.
     joined = collapse_ocr_spacing(" ".join(lines))
-    lines = [collapse_ocr_spacing(line) for line in lines]
+    lines = [collapse_ocr_spacing(STATUS_PREFIX.sub("Status: ", line).strip()) for line in lines]
     if any(NOT_PAID.search(text) for text in {joined, " ".join(lines)}):
         return True
     for line, after in zip(lines, lines[1:] + [""]):
@@ -494,6 +581,8 @@ def has_unpaid_status(lines):
 
 def is_shop_name(name, has_recipient):
     plain = collapse_ocr_spacing(name).strip(" .-()[]")
+    if NOT_SHOP.match(plain) or EXTRA_LABEL.fullmatch(plain) or REVIEW_LABEL.fullmatch(plain):
+        return False
     # "Toko tidak ditemukan" is not a shop, but "Tanpa Batas Coffee" is.
     if NO_NAME.fullmatch(plain) and not SHOP.search(re.sub(r"\btoko\b", "", name, flags=re.I)):
         return False
@@ -501,43 +590,48 @@ def is_shop_name(name, has_recipient):
 
 
 def review_fields(lines, rows, shop):
-    # Keep the payment checks on paired columns. Check unknown numbers on the original lines below.
-    amount, paid = read_payment([(kind, "" if kind == "unknown" else value) for kind, value in rows])
+    payments = [(kind, "" if kind == "unknown" else value) for kind, value in rows]
+    # A QRIS total is final even if OCR put it before the price and adjustments.
+    payments.sort(key=lambda row: row[0] in ("total", "paid"))
+    amount, paid = read_payment(payments)
     dates = set()
     safe_above = True
-    success = payment = False
-    for line in lines:
-        if CLOCK.fullmatch(line):
+    safe_id = success = payment = False
+    previous = None
+    for line, (kind, value) in zip(lines, rows):
+        if (kind == "clock" and value) or CLOCK.fullmatch(line):
             continue
-        kind, value = classify(line)
         digits = any(char.isdigit() for char in line)
-        previous_safe, safe_above = safe_above, False
+        previous_safe = safe_above or (kind == "generic" and safe_id)
+        allow_id = previous not in ("date_heading", "unknown", "invalid")
+        previous = kind
+        safe_above = safe_id = False
         if kind == "success":
             success = safe_above = True
         elif kind in PAYMENTS and not BARE_ID.fullmatch(value) and (number := parse_amount(value)):
             payment = True
-            if number != amount:
+            # matches_total checks the starting price plus fees minus discounts.
+            if number != amount and kind not in ("nominal", "subtotal"):
                 amount = None
             safe_above = kind not in ("plain", "subtotal")
-        elif NUMBERED_ID.fullmatch(line) or (
-            kind == "reference" and REFERENCE_ID.fullmatch(value) and not CURRENCY.search(value)
-            and not DATE_HINT.search(value)
-        ):
-            continue
-        elif kind in ("tx", "date", "other_date", "date_heading") or DATE.fullmatch(line):
+        elif kind in ("fee", "discount", "detail") or (kind == "date_heading" and not digits):
+            safe_id = allow_id and bool(DETAIL_ID.fullmatch(line))
+        elif NUMBERED_ID.fullmatch(line) or (kind == "reference" and REFERENCE_ID.fullmatch(value)
+                                            and not CURRENCY.search(value) and not DATE_HINT.search(value)):
+            safe_id = allow_id and not re.search(r"\b(?:booking|pesanan)\b", line, re.I)
+        elif kind in ("tx", "generic", "date", "other_date", "date_heading") or DATE.fullmatch(line):
             # A whole date can have an impossible day. A trailing number is a separate risk.
             stamp = DATE.fullmatch(value)
             month = stamp and stamp[6]
             unknown_month = month and month.isalpha() and month.lower() not in MONTHS
-            if not stamp or unknown_month or re.search(r" \d+\.\d+\.\d+$", value):
-                dates.add(None)
-                if digits:
-                    amount = None
-                continue
-            day = parse_date(value)
-            trusted = kind == "tx" or (line == value and previous_safe)
+            complete = stamp and not unknown_month and not re.search(r" \d+\.\d+\.\d+$", value)
+            if not complete and digits:
+                amount = None
+            day = parse_date(value) if complete else None
+            trusted = kind == "tx" or ((kind == "generic" or line == value) and previous_safe)
             dates.add(day if trusted and day and day.year >= 2000 else None)
         elif not CONTACT.fullmatch(line):
+            safe_id = kind in ("source", "method") and METHOD_VALUE.fullmatch(value)
             if digits or re.search(r"\b(?:ribu|juta|rupiah)\b", line, re.I):
                 amount = None
             if REVIEW_DATE.search(line) or DATE_HINT.search(line):
@@ -547,20 +641,23 @@ def review_fields(lines, rows, shop):
     return amount if paid and success and payment else None, dates.pop() if len(dates) == 1 else None
 
 
-def review(lines, rows, name, shop_clear, blocked):
+def review(original, blocked):
     """Keep a field of an unclear receipt only when nothing on the receipt speaks against it."""
+    lines, rows = zip(*review_rows(original)) if original else ((), ())
+    name, shop_clear = read_shop(rows, for_review=True)
     shop = name if name and shop_clear and is_shop_name(name, any(kind == "recipient" for kind, _ in rows)) else None
     amount, day = review_fields(lines, rows, shop)
-    lines = [line for line in lines if not ADVICE.fullmatch(line)]
+    if blocked or amount is None:
+        return None, shop, day
+    lines = [line for line in original if not ADVICE.fullmatch(line)]
     # The name of a known shop can hold a status word, like "Kafe Error".
     others = [line for line in lines if not (
         name and line.endswith(name) and classify(line)[1].removeprefix("- ") == name)]
     # Ignore a single "Merchant: Fail" placeholder, but keep a separate FAIL as payment evidence.
-    if name and not shop:
-        plain = collapse_ocr_spacing(name).strip(" .-()[]")
-        if plain.lower() != "fail" or len(lines) - len(others) != 1:
-            others = lines
-    if blocked or has_unpaid_status(others):
+    if name and not shop and (collapse_ocr_spacing(name).strip(" .-()[]").lower() != "fail"
+                              or len(lines) - len(others) != 1):
+        others = lines
+    if has_unpaid_status(others) or any(re.search(r"\btransfer\b", line, re.I) for line in others):
         amount = None
     return amount, shop, day
 
@@ -578,18 +675,18 @@ def split_status(first, second):
     return not BLOCKED.fullmatch(first) and not BLOCKED.fullmatch(second)
 
 
-def _read_receipt(cleaned: str, for_review: bool) -> Receipt:
-    lines = [" ".join(line.split()) for line in cleaned.splitlines() if line.strip()]
+def _read_receipt(lines, for_review):
     rows = list(pair_columns(lines))
     name, shop_clear = read_shop(rows)
     day, date_clear = read_date(rows)
     status = " ".join(line for line in lines if not ADVICE.fullmatch(line))
     # OCR can turn REF/UND into a reference. Require a whole word spanning both rows.
     fragments = (line.replace(" ", "") for line in lines)
-    blocked = bool(BLOCKED.search(status)) or any(split_status(a, b) for a, b in pairwise(fragments))
+    blocked = bool(BLOCKED.search(status)) or any(split_status(a, b) for a, b in set(pairwise(fragments)))
     amount, paid = (None, False) if blocked else read_payment(rows)
     clear = bool(paid and shop_clear and date_clear and has_purchase(rows, lines, name)
-                 and all(known_detail(kind, value) for kind, value in rows))
+                 and all(known_detail(kind, value) for kind, value in rows)
+                 and not any(POINT_SOURCE.match(line) for line in lines))
     if for_review and not clear:
-        amount, name, day = review(lines, rows, name, shop_clear, blocked)
+        amount, name, day = review(lines, blocked)
     return Receipt(amount, name[:100].rstrip() if name else None, day, clear)

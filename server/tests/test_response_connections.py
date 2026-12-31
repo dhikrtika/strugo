@@ -12,6 +12,7 @@ from test_expenses import EXAMPLE, headers
 def test_connections_released_before_sending(headers, monkeypatch, observer):
     monkeypatch.setattr(main, "verify_google_token", AsyncMock(return_value="user-b"))
     monkeypatch.setattr(main, "read_limit", main.ReadLimit())
+    monkeypatch.setattr(main, "feedback_limit", main.ReadLimit(per_minute=10))
     covered = set()
 
     async def slow_client(scope, receive, send):
@@ -39,6 +40,7 @@ def test_connections_released_before_sending(headers, monkeypatch, observer):
         "request_id": str(uuid4()),
     }
     check("POST", "/v1/auth/google", 200, {"id_token": "fake"}, auth={})
+    check("POST", "/v1/feedback", 201, {"request_id": str(uuid4()), "rating": 5}, auth={})
     check("POST", "/v1/receipts/read", 200, receipt, auth={})
     first = check("POST", "/v1/receipts", 201, receipt)
     assert check("POST", "/v1/receipts", 201, receipt).json() == first.json()

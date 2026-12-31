@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi import Request
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
@@ -39,7 +40,7 @@ def test_save_once_across_sessions(client, db, caplog):
     for headers, rating, value in [
         ({}, 5, message),
         ({"Authorization": "Bearer " + token}, 1, "beda"),
-        ({"Authorization": "broken"}, 5, message),
+        ({"Authorization": "broken"}, 2, "lain"),
     ]:
         response = client.post(PATH, headers=headers, json={
             **BODY, "rating": rating, "text": value, "device": {"name": "ignored"}, "user_id": 7,
@@ -72,6 +73,14 @@ def test_invalid_fields(client, changes, field):
     error = response.json()["error"]
     assert error["code"] == "validation_error"
     assert list(error["fields"]) == [field]
+
+
+def test_long_text_has_feedback_message(client):
+    response = client.post(PATH, json={**BODY, "text": "x" * 501})
+    assert response.status_code == 422
+    assert response.json()["error"]["fields"]["text"] == (
+        "Isi masukan maksimal 500 karakter tanpa karakter NUL."
+    )
 
 
 def test_invalid_body(client, db, caplog):
@@ -148,6 +157,15 @@ def test_separate_limits(client, monkeypatch):
     assert client.post(PATH, json=BODY).status_code == 201
 
 
+def test_limit_before_body(client, monkeypatch):
+    for _ in range(10):
+        assert client.post(PATH, json=BODY).status_code == 201
+    monkeypatch.setattr(Request, "body", lambda self: pytest.fail("read a blocked body"))
+    response = client.post(PATH, content="x" * 150000)
+    assert response.status_code == 429
+    assert response.json()["error"]["code"] == "too_many_requests"
+
+
 def test_migration_and_constraints(db):
     config = Config("alembic.ini")
     db.add(User(google_sub="existing"))
@@ -166,20 +184,37 @@ def test_migration_and_constraints(db):
         db.rollback()
 
 
-def test_feedback_command(db):
-    def run(*args):
-        return subprocess.run(
-            [sys.executable, "-m", "feedback", *args], capture_output=True, text=True,
-        )
+def run_feedback(*args):
+    return subprocess.run(
+        [sys.executable, "-m", "feedback", *args], capture_output=True, text=True,
+    )
 
-    assert "Belum ada masukan" in run().stdout
+
+@pytest.mark.parametrize("args", [
+    ("--limit", "0"), ("--limit", "-1"), ("--limit", "1.5"),
+    ("--limit", "1001"), ("--limit", "9223372036854775808"),
+    ("--limit",), ("--wrong",), ("--lim", "1"),
+])
+def test_invalid_command_arguments(args):
+    result = run_feedback(*args)
+    assert result.returncode == 2
+    assert result.stderr == (
+        "Gunakan uv run python -m feedback [--limit JUMLAH]. JUMLAH harus bilangan bulat 1 sampai 1000.\n"
+    )
+
+
+def test_feedback_command(db):
+    help_result = run_feedback("--help")
+    assert help_result.returncode == 0
+    assert "--limit" in help_result.stdout
+    assert "Belum ada masukan" in run_feedback().stdout
     for i in range(21):
         message = f"Pesan {i}\n\r\x1b[31m\x85\u2028\u202e" if i else None
         db.add(Feedback(
             request_id=uuid4(), rating=4, text=message, created_at=datetime(2026, 12, 1, i, tzinfo=UTC),
         ))
     db.commit()
-    result = run()
+    result = run_feedback()
     assert result.returncode == 0
     lines = result.stdout.splitlines()
     assert len(lines) == 20
@@ -187,10 +222,9 @@ def test_feedback_command(db):
     for i, line in enumerate(lines):
         assert f"Pesan {20-i}\\n" in line
         assert line.isprintable()
-    assert run("--limit", "1").stdout.splitlines() == lines[:1]
-    assert len(run("--limit", "21").stdout.splitlines()) == 21
-    for value in ("0", "-1", "1.5"):
-        assert run("--limit", value).returncode != 0
+    assert run_feedback("--limit", "1").stdout.splitlines() == lines[:1]
+    assert len(run_feedback("--limit", "21").stdout.splitlines()) == 21
+    assert len(run_feedback("--limit", "1000").stdout.splitlines()) == 21
     assert db.scalar(text("SELECT count(*) FROM feedback")) == 21
 
 

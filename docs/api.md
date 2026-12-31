@@ -76,7 +76,7 @@ Balasan 200:
 
 `token` adalah token acak buatan server, bukan token Google. Masa berlakunya 30 hari sejak login dan tidak diperpanjang otomatis. App menyimpannya di penyimpanan aman HP.
 
-Semua alamat selain `POST /v1/auth/google` dan `POST /v1/receipts/read` butuh header ini:
+Semua alamat selain `POST /v1/auth/google`, `POST /v1/receipts/read` dan `POST /v1/feedback` butuh header ini:
 
 ```http
 Authorization: Bearer contoh-token-sesi-acak

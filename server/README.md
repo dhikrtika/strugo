@@ -23,7 +23,7 @@ Setiap proses server menghitung batas terpisah per 60 detik per alamat IP (per j
 
 ## Membaca masukan
 
-Dari folder `server`, jalankan `uv run python -m feedback` untuk melihat 20 masukan terbaru. Untuk jumlah lain, pakai bilangan bulat positif, misalnya:
+Dari folder `server`, jalankan `uv run python -m feedback` untuk melihat 20 masukan terbaru. Untuk jumlah lain, pakai bilangan bulat dari 1 sampai 1000, misalnya:
 
 ```
 uv run python -m feedback --limit 5

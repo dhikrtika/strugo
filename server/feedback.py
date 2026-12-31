@@ -30,16 +30,21 @@ def save_feedback(body: FeedbackRequest):
     return {"request_id": body.request_id}
 
 
+class FeedbackParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(
+            2, "Gunakan uv run python -m feedback [--limit JUMLAH]. "
+            "JUMLAH harus bilangan bulat 1 sampai 1000.\n",
+        )
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Baca masukan terbaru.")
-    parser.add_argument("--limit", default="20", help="Jumlah masukan (bawaan 20).")
-    args = parser.parse_args()
-    try:
-        limit = int(args.limit)
-        if limit < 1:
-            raise ValueError
-    except ValueError:
-        parser.error("Jumlah masukan harus berupa bilangan bulat positif.")
+    parser = FeedbackParser(description="Baca masukan terbaru.", allow_abbrev=False)
+    parser.add_argument(
+        "--limit", type=int, default=20, choices=range(1, 1001), metavar="JUMLAH",
+        help="Jumlah masukan dari 1 sampai 1000 (bawaan 20).",
+    )
+    limit = parser.parse_args().limit
 
     newest = select(Feedback).order_by(Feedback.created_at.desc(), Feedback.request_id).limit(limit)
     with SessionLocal() as db:

@@ -293,7 +293,8 @@ def known_detail(kind, value, total=None):
         return bool(re.fullmatch(r"[\w-]+", value) and not CURRENCY.search(value) and not DATE_HINT.search(value))
     if kind == "points":
         # A currency amount or a points count equal to the total may be a payment.
-        return not CURRENCY.match(value) and parse_amount(value) not in (None, total)
+        points = parse_amount(value)
+        return points == 0 or (points not in (None, total) and not CURRENCY.match(value))
     if kind in ("balance", "cashback"):
         return parse_amount(value) is not None
     if kind in ("fee", "discount", "tax"):
@@ -485,12 +486,13 @@ REVIEW_LABEL = rx(
 POINT_LABELS = r"(?:sumber (?:dana|pembayaran)|metode(?: bayar| pembayaran)?|payment method|pakai|tukar)"
 POINT_LABEL = rx(rf"{POINT_LABELS}[ :=–—]*")
 POINT_SOURCE = rx(rf"{POINT_LABELS}[ :=–—].*\b(?:points?|\w*poin|coins|koin)\b")
+METHOD_LABEL = r"(?:(?:jenis|tipe|metode)(?: transaksi| pembayaran)?|sumber dana|payment method)[: ]+"
+REVIEW_QRIS = rx(rf"(?:{METHOD_LABEL}(?:\w.* )?|(?:transaksi|pembayaran)(?: via)? )qris\b")
 SEND_MONEY = rx(
-    r"(?:jenis transaksi[: ]+)?(?:(?P<menu>bi[ -]?fast|kirim uang|pindah dana)|uang terkirim)"
-    rf"(?: ke .+| berhasil)?(?:[:!. ]|{EMOJI})*")
+    rf"(?:{METHOD_LABEL})?(?:bi[ -]?fast|kirim (?:uang|dana)|pindah dana|uang (?:terkirim|berhasil dikirim))\b")
 GENERIC_SUCCESS = rx(
-    rf"(?:status[: ]+)?(?:(?:transaksi|transaction) )?"
-    rf"(?:berhasil|sukses|selesai|success(?:ful)?|completed)(?:[!. ]|{EMOJI})*")
+    r"(?:status[: ]+)?(?:(?:transaksi|transaction)[: ]+)?(?:anda )?"
+    r"(?:berhasil|sukses|selesai|success(?:ful)?|completed)\b")
 REVIEW_SHOP = rx(r"\b(?:cell|cafe|resto(?:ran)?|barbershop)\b")
 STATUS_PREFIX = rx(r"^status transaksi(?=$|[: ])[: ]*")
 METHOD_VALUE = rx(rf"(?:(?:saldo|bank) )?(?:{METHODS})(?: / QRIS)?")
@@ -653,7 +655,7 @@ def review_fields(lines, rows, shop):
 
 
 def personal_transfer(rows):
-    return (any(kind == "success" and GENERIC_SUCCESS.fullmatch(value) for kind, value in rows)
+    return (any(kind == "success" and GENERIC_SUCCESS.match(value) for kind, value in rows)
             and not any(kind in ("merchant", "shop") for kind, _ in rows)
             and any(kind == "recipient" and valid_name(value) and not SHOP.search(value)
                     and not REVIEW_SHOP.search(value) for kind, value in rows))
@@ -667,9 +669,9 @@ def review(original, parsed, blocked):
     amount, day = review_fields(lines, rows, shop)
     if blocked or amount is None:
         return None, shop, day
-    qris = has_qris_payment(rows) or any(
-        kind == "detail" and value.lower().startswith("jenis transaksi") for kind, value in rows)
-    if not qris and personal_transfer(parsed):
+    # A QRIS receipt can also show a recipient, transfer menu or advice.
+    qris = has_qris_payment(rows) or any(REVIEW_QRIS.match(line) for line in lines)
+    if not qris and (personal_transfer(parsed) or any(SEND_MONEY.match(line) for line in lines)):
         return None, shop, day
     lines = [line for line in original if not ADVICE.fullmatch(line)]
     # The name of a known shop can hold a status word, like "Kafe Error".
@@ -679,12 +681,7 @@ def review(original, parsed, blocked):
     if name and not shop and (collapse_ocr_spacing(name).strip(" .-()[]").lower() != "fail"
                               or len(lines) - len(others) != 1):
         others = lines
-    # A bare method or menu item can appear below a QRIS purchase.
-    qris_merchant = qris and shop and any(kind == "merchant" for kind, _ in rows)
-    if has_unpaid_status(others) or any(
-            re.search(r"\btransfer\b", line, re.I)
-            or (match := SEND_MONEY.fullmatch(line)) and not (qris_merchant and match["menu"] == line)
-            for line in others):
+    if has_unpaid_status(others) or any(re.search(r"\btransfer\b", line, re.I) for line in others):
         amount = None
     return amount, shop, day
 

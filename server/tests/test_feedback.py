@@ -13,12 +13,13 @@ from alembic import command
 from alembic.config import Config
 from fastapi import Request
 from fastapi.testclient import TestClient
-from sqlalchemy import inspect, text
+from sqlalchemy import DateTime, inspect, text
 from sqlalchemy.exc import IntegrityError
 
 import main
 from auth import create_session, get_or_create_user
 from database import engine
+from db_helpers import database_time
 from models import Feedback, User, utc_now
 
 PATH = "/v1/feedback"
@@ -47,10 +48,11 @@ def test_save_once_across_sessions(client, db, caplog):
         })
         assert response.status_code == 201
         assert response.json() == {"request_id": BODY["request_id"]}
-    row = db.execute(text("SELECT * FROM feedback")).mappings().one()
+    query = text("SELECT * FROM feedback").columns(created_at=DateTime(timezone=True))
+    row = db.execute(query).mappings().one()
     assert set(row) == {"request_id", "rating", "text", "created_at"}
     assert row["text"] == message and row["rating"] == 5
-    assert start <= datetime.fromisoformat(row["created_at"]).replace(tzinfo=UTC) <= utc_now()
+    assert start <= database_time(row["created_at"]) <= utc_now()
     assert "Catatan pribadi" not in caplog.text and token not in caplog.text
     assert client.get(PATH).status_code == 405
 

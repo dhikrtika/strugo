@@ -9,10 +9,12 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from auth import create_session, get_or_create_user
 from database import engine
+from db_helpers import database_time
 from main import app
 from models import Expense, LoginSession, User, utc_now
 
@@ -82,7 +84,7 @@ def test_manual_expense(db, headers, amount, merchant):
     )
     assert response.json() == {
         "id": str(row.id), "amount": amount, "merchant": merchant, "source": "manual",
-        "spent_on": "2026-12-28", "created_at": row.created_at.isoformat() + "Z",
+        "spent_on": "2026-12-28", "created_at": database_time(row.created_at).isoformat().replace("+00:00", "Z"),
     }
 
 
@@ -187,7 +189,7 @@ def test_simultaneous_saves(db, headers):
     ready = Barrier(2, timeout=5)
 
     def wait_for_both(conn, cursor, statement, parameters, context, executemany):
-        if statement == "BEGIN IMMEDIATE":
+        if statement == "BEGIN IMMEDIATE" or statement.endswith("FOR UPDATE"):
             ready.wait()
 
     event.listen(engine, "before_cursor_execute", wait_for_both)
@@ -316,7 +318,7 @@ def test_authentication_first(db, headers):
 
 
 @pytest.mark.parametrize("edit", [False, True])
-def test_failed_commit_keeps_database_usable(headers, observer, edit, caplog):
+def test_failed_commit_keeps_database_usable(headers, failed_commit, edit, caplog):
     marker = "PRIVATE-MERCHANT-MARKER"
     if edit:
         original = receipt(headers)
@@ -327,9 +329,7 @@ def test_failed_commit_keeps_database_usable(headers, observer, edit, caplog):
             return client.patch(path, headers=headers, json={"amount": 1, "merchant": marker})
         return save(headers, amount=1, merchant=marker)
 
-    with observer:
-        observer.execute("BEGIN")
-        observer.execute("SELECT count(*) FROM expenses").fetchone()
+    with failed_commit("expenses"):
         failed = submit()
         assert failed.status_code == 500
         assert failed.json() == {"error": {
@@ -493,12 +493,10 @@ def test_delete_during_edit(headers, phase):
     assert listed(headers) == {"expenses": []}
 
 
-def test_failed_delete_commit_keeps_expense_and_allows_retry(headers, observer):
+def test_failed_delete_commit_keeps_expense_and_allows_retry(headers, failed_commit):
     original = receipt(headers)
     path = f"{PATH}/{original['id']}"
-    with observer:
-        observer.execute("BEGIN")
-        observer.execute("SELECT count(*) FROM expenses").fetchone()
+    with failed_commit("expenses"):
         failed = client.delete(path, headers=headers)
         assert failed.status_code == 500
         assert failed.json() == {"error": {
@@ -552,11 +550,17 @@ def post(request):
 
 @pytest.fixture
 def locked_statements():
-    # A separate SQLite writer must be blocked even before the first lookup.
+    # A second writer must be blocked even before the first lookup.
     observed = []
 
     def probe(conn, cursor, sql, parameters, context, executemany):
         if "FROM expenses" not in sql and not sql.startswith("INSERT INTO expenses"):
+            return
+        if engine.dialect.name == "postgresql":
+            with engine.connect() as writer, pytest.raises(OperationalError) as error:
+                writer.exec_driver_sql("SELECT id FROM users FOR UPDATE NOWAIT")
+            assert error.value.orig.sqlstate == "55P03"
+            observed.append(sql.split()[0])
             return
         with closing(sqlite3.connect(engine.url.database, timeout=0)) as writer:
             try:
@@ -665,16 +669,18 @@ def test_twenty_parallel_writes(db, headers, post, mode):
     assert {row["id"] for row in listed(headers)["expenses"]} == ids
 
 
-def test_write_transactions_close(headers, observer):
+def test_write_transactions_close(headers, observer, failed_commit):
     def check(response, status):
         assert response.status_code == status
         assert engine.pool.checkedout() == 0
-        with observer:
-            observer.execute("BEGIN EXCLUSIVE")
+        if engine.dialect.name == "sqlite":
+            with observer:
+                observer.execute("BEGIN EXCLUSIVE")
+        else:
+            with observer.transaction():
+                observer.execute("LOCK TABLE expenses, users IN ACCESS EXCLUSIVE MODE NOWAIT")
 
-    with observer:
-        observer.execute("BEGIN")
-        observer.execute("SELECT count(*) FROM expenses").fetchone()
+    with failed_commit("expenses"):
         failed = save(headers)
     check(failed, 500)
     saved = save(headers)
@@ -687,3 +693,12 @@ def test_write_transactions_close(headers, observer):
     body = {"request_id": str(uuid4()), "today": EXAMPLE["spent_on"]}
     for text, status in [("?", 422), ("Pembayaran QRIS Lunas\nTotal Rp25.000", 409)]:
         check(client.post("/v1/receipts", headers=headers, json={**body, "text": text}), status)
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="Memerlukan pg_terminate_backend.")
+def test_request_after_idle_disconnect(headers):
+    with engine.connect() as killer:
+        with engine.connect() as connection:
+            pid = connection.exec_driver_sql("SELECT pg_backend_pid()").scalar_one()
+        assert killer.exec_driver_sql("SELECT pg_terminate_backend(%s, 5000)", (pid,)).scalar_one()
+    assert listed(headers) == {"expenses": []}

@@ -15,6 +15,8 @@ uv run fastapi dev main.py --no-proxy-headers
 
 `cp` cukup sekali, untuk membuat setelan di komputermu. `alembic upgrade head` membuat atau memperbarui tabel database, jadi jalankan lagi setiap ada migrasi baru.
 
+Setelan awal memakai SQLite. Untuk PostgreSQL, buat database kosong dan ubah `DATABASE_URL` di `.env` sebelum menjalankan migrasi, misalnya `DATABASE_URL=postgresql+psycopg://strugo@localhost/strugo`. Data SQLite tidak ikut pindah.
+
 Isi `GOOGLE_CLIENT_ID` di `.env` dengan ID klien OAuth Google untuk server Strugo. Server memakainya untuk memastikan token Google ditujukan ke Strugo.
 
 Buka http://127.0.0.1:8000/health. Hasilnya `{"status":"ok"}`.
@@ -39,7 +41,11 @@ Perintah ini hanya membaca data. Setiap baris berisi waktu penerimaan (UTC), pen
 uv run pytest
 ```
 
-Tes memakai database sementara, jadi data di komputermu tidak tersentuh.
+Tes memakai berkas SQLite sementara. Untuk PostgreSQL, siapkan database khusus tes dan pengguna yang boleh membuat skema. Tes membuat skema sementara lalu menghapusnya setelah selesai.
+
+```
+TEST_POSTGRESQL_URL=postgresql+psycopg://strugo@localhost/strugo_test uv run pytest
+```
 
 ## Mengubah tabel
 

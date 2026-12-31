@@ -1,7 +1,7 @@
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from threading import Barrier
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from auth import create_session, get_or_create_user
 from database import engine
+from db_helpers import database_time
 from main import app
 from models import Expense, LoginSession, User, utc_now
 
@@ -56,8 +57,10 @@ def test_example_saved_for_current_user(db, headers):
         "id": str(row.id), "amount": 25000, "merchant": "WARUNG BU SARI",
         "spent_on": "2026-12-28", "source": "receipt", "created_at": data["created_at"],
     }
+    if engine.dialect.name == "postgresql":
+        assert row.created_at.utcoffset() is not None
     assert data["created_at"].endswith("Z")
-    assert datetime.fromisoformat(data["created_at"]) == row.created_at.replace(tzinfo=UTC)
+    assert datetime.fromisoformat(data["created_at"]) == database_time(row.created_at)
 
 
 def test_requires_session_before_reading_even_invalid_json(db, headers, monkeypatch):
@@ -188,12 +191,9 @@ def test_retry_returns_original_for_this_user_only(db, headers):
 
 
 @pytest.mark.parametrize("next_user", ["user-a", "user-b"])
-def test_save_after_failed_commit(db, headers, observer, next_user):
+def test_save_after_failed_commit(db, headers, observer, failed_commit, next_user):
     other = login(db, "user-b")
-    with observer:
-        # A shared lock permits INSERT but prevents COMMIT.
-        observer.execute("BEGIN")
-        observer.execute("SELECT count(*) FROM expenses").fetchone()
+    with failed_commit("expenses"):
         failed = send(headers, text="Pembayaran QRIS Lunas\nTotal Rp70.001")
         assert failed.status_code == 500
 
@@ -208,7 +208,8 @@ def test_save_after_failed_commit(db, headers, observer, next_user):
         "SELECT expenses.id, users.google_sub, expenses.amount "
         "FROM expenses JOIN users ON users.id = expenses.user_id"
     ).fetchall()
-    assert rows == [(UUID(response.json()["id"]).hex, next_user, amount)]
+    saved_id = UUID(response.json()["id"])
+    assert rows == [(saved_id.hex if engine.dialect.name == "sqlite" else saved_id, next_user, amount)]
 
 
 def test_ordinary_errors_reuse_connection(headers):
@@ -222,22 +223,31 @@ def test_ordinary_errors_reuse_connection(headers):
         assert connection.connection.driver_connection is original
 
 
-def test_simultaneous_retries(db, headers):
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_simultaneous_retries(db, headers, duplicate):
     ready = Barrier(2, timeout=5)
 
     def wait_for_both(conn, cursor, statement, parameters, context, executemany):
-        if statement == "BEGIN IMMEDIATE":
+        if statement == "BEGIN IMMEDIATE" or statement.endswith("FOR UPDATE"):
             ready.wait()
 
     event.listen(engine, "before_cursor_execute", wait_for_both)
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            first, second = pool.map(send, [headers, headers])
+            first = pool.submit(send, headers)
+            changes = {"request_id": str(uuid4())} if duplicate else {}
+            second = pool.submit(send, headers, **changes)
+            saved, retry = sorted([first.result(), second.result()], key=lambda r: r.status_code)
     finally:
         event.remove(engine, "before_cursor_execute", wait_for_both)
 
-    assert first.status_code == second.status_code == 201
-    assert first.json() == second.json()
+    assert saved.status_code == 201
+    if duplicate:
+        assert retry.status_code == 409
+        assert retry.json()["expense"] == saved.json()
+    else:
+        assert retry.status_code == 201
+        assert retry.json() == saved.json()
     assert db.query(Expense).count() == 1
 
 
@@ -318,7 +328,7 @@ def test_newest_duplicate_includes_manual_expenses(db, headers):
         "expense": {
             "id": str(manual.id), "amount": 25000, "merchant": "WARUNG BU SARI",
             "source": "manual",
-            "spent_on": "2026-12-28", "created_at": manual.created_at.isoformat() + "Z",
+            "spent_on": "2026-12-28", "created_at": database_time(manual.created_at).isoformat().replace("+00:00", "Z"),
         },
     }
     assert db.query(Expense).count() == 2
@@ -383,6 +393,7 @@ def test_database_error_hides_parameters(db):
     with pytest.raises(IntegrityError) as error:
         db.flush()
     assert marker not in str(error.value)
+    assert marker not in str(error.value.orig)
 
 
 def test_private_text_never_escapes_even_on_failure(db, headers, caplog, monkeypatch):
@@ -415,7 +426,12 @@ def test_private_text_never_escapes_even_on_failure(db, headers, caplog, monkeyp
         assert marker not in response.text
     assert marker not in caplog.text
     assert all(record.exc_info is None for record in caplog.records)
-    assert marker not in "\n".join(db.connection().connection.iterdump())
+    if engine.dialect.name == "sqlite":
+        assert marker not in "\n".join(db.connection().connection.iterdump())
+    else:
+        for table in Expense.metadata.sorted_tables:
+            for row in db.execute(select(table)):
+                assert all(marker not in str(value) for value in row)
     assert db.query(Expense).count() == 1
 
 

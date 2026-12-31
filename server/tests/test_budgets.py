@@ -191,19 +191,21 @@ def test_twenty_parallel_puts(db, headers):
     assert db.scalars(select(Budget.amount)).one() in range(1, 21)
 
 
-def test_failed_commit_releases_lock_and_keeps_budget(headers, observer):
+def test_failed_commit_releases_lock_and_keeps_budget(headers, observer, failed_commit):
     put(headers, 100)
-    with observer:
-        observer.execute("BEGIN")
-        observer.execute("SELECT count(*) FROM budgets").fetchone()
+    with failed_commit("budgets"):
         failed = client.put(f"{BUDGETS}/{MONTH}", headers=headers, json={"amount": 200})
         assert failed.status_code == 500
         assert failed.json() == {"error": {
             "code": "server_error", "message": "Ada masalah di server. Coba lagi nanti.",
         }}
     assert observer.execute("SELECT amount FROM budgets").fetchall() == [(100,)]
-    observer.execute("BEGIN IMMEDIATE")
-    observer.rollback()
+    if engine.dialect.name == "sqlite":
+        observer.execute("BEGIN IMMEDIATE")
+        observer.rollback()
+    else:
+        with observer.transaction():
+            observer.execute("LOCK TABLE budgets, users IN ACCESS EXCLUSIVE MODE NOWAIT")
     put(headers, 200)
     check_summary(headers, 200, 0, 200)
 

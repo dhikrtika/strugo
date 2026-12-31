@@ -41,5 +41,5 @@ elif engine.dialect.name == "postgresql":
         # PostgreSQL can repeat parameters in DETAIL even with hide_parameters.
         # Keep SQLSTATE and constraint names for conflict handling.
         error = context.sqlalchemy_exception
-        if isinstance(error, DBAPIError):
+        if context.connection is not None and isinstance(error, DBAPIError):
             error.orig.args = error.args = (type(error.orig).__name__,)

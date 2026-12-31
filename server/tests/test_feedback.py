@@ -14,7 +14,7 @@ from alembic.config import Config
 from fastapi import Request
 from fastapi.testclient import TestClient
 from sqlalchemy import DateTime, inspect, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 import main
 from auth import create_session, get_or_create_user
@@ -190,6 +190,26 @@ def run_feedback(*args):
     return subprocess.run(
         [sys.executable, "-m", "feedback", *args], capture_output=True, text=True,
     )
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="Memerlukan autentikasi PostgreSQL.")
+def test_feedback_connection_error(monkeypatch):
+    user, password = f"uji_{uuid4().hex}", uuid4().hex
+    url = engine.url.set(username=user, password=password)
+    monkeypatch.setenv("DATABASE_URL", url.render_as_string(hide_password=False))
+    result = run_feedback()
+    assert result.returncode != 0
+    assert password not in result.stdout + result.stderr
+    assert user in result.stderr
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="Memerlukan pg_terminate_backend.")
+def test_disconnect_during_statement_hides_details(db):
+    with pytest.raises(DBAPIError) as error:
+        db.execute(text("SELECT pg_terminate_backend(pg_backend_pid())"))
+    assert error.value.connection_invalidated
+    original = error.value.orig
+    assert original.args == (type(original).__name__,)
 
 
 @pytest.mark.parametrize("args", [

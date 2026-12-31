@@ -501,3 +501,52 @@ def test_control_removal_stays_fast(letter, ending):
     result = preview(text)
     assert process_time() - start < 0.1
     assert result.amount is result.merchant is result.spent_on is None
+
+
+@pytest.mark.parametrize("heading", [
+    "BI-FAST\nTransaksi Berhasil\nKe: Rani",
+    "KIRIM UANG\nBerhasil\nPenerima Rani Putri",
+    "uang terkirim\nBerhasil\nPenerima: Rani",
+    "Transaksi Berhasil\nPindah Dana",
+    "Ke\nRani\nTransaksi Berhasil",
+    "Berhasil\nPenerima: Rani Putri",
+])
+def test_issue55_personal_payment(heading):
+    result = preview(f"{heading}\nTotal Rp25.000\nTanggal: 12 Mar 2026\nSalinan")
+    assert result.amount is None and not result.is_clear
+
+
+@pytest.mark.parametrize("detail", [
+    "Ke: Kopi Senja", "Penerima\nKantin Pagi", "Merchant Kirim Uang Cell",
+    "Ke: Kirim Uang Cell", "Penerima\nToko Pindah Dana", "Penerima Tukar Koin Cafe",
+    "Merchant: Toko Pindah Dana", "Kopi Uji\nUntuk kirim uang gunakan aplikasi",
+])
+def test_issue55_shop_payment(detail):
+    assert preview(f"Pembayaran QRIS Berhasil\n{detail}\nTotal Rp25.000\nSalinan").amount == 25000
+
+
+@pytest.mark.parametrize("name", ["Pakai Koin Laundry", "TUKAR POIN MART", "tukar koin cafe"])
+@pytest.mark.parametrize("label", ["Merchant\n", "Nama Merchant:\n", "Merchant: "])
+def test_issue55_points_in_shop_name(name, label):
+    result = read_receipt(f"Pembayaran QRIS Berhasil\n{label}{name}\nTotal Rp25.000")
+    assert result.is_clear and (result.amount, result.merchant) == (25000, name)
+
+
+@pytest.mark.parametrize("detail", [
+    "Pakai Kopi Points\nMerchant\nPakai Koin Laundry",
+    "Merchant:\nPakai Koin Laundry\nTukar Poin",
+    "Merchant\nTukar Poin Mart\nTukar Poin Mart",
+    "Pakai Koin Laundry\nMerchant\nPakai Koin Laundry",
+    "Merchant\nPakai Kopi Points",
+    "Merchant\nPakai Koin",
+])
+def test_issue55_points_payment(detail):
+    assert not read_receipt(f"Pembayaran QRIS Berhasil\n{detail}\nTotal Rp25.000").is_clear
+
+
+@pytest.mark.parametrize("detail", [
+    "Lunas\nPenerima: Studio Pagi", "Pembayaran Berhasil\nPenerima: Langit Cerah",
+    "Sukses\nWarung Pagi\nPenerima: Rumah Senja", "Pembayaran QRIS Berhasil\nKe: Studio Pagi",
+])
+def test_issue55_payment_evidence_with_recipient(detail):
+    assert preview(f"{detail}\nTotal Rp25.000").amount == 25000

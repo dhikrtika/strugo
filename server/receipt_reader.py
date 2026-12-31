@@ -481,6 +481,7 @@ REVIEW_LABEL = rx(
 POINT_LABELS = r"(?:sumber (?:dana|pembayaran)|metode(?: bayar| pembayaran)?|payment method|pakai|tukar)"
 POINT_LABEL = rx(rf"{POINT_LABELS}[ :=–—]*")
 POINT_SOURCE = rx(rf"{POINT_LABELS}[ :=–—].*\b(?:points?|\w*poin|coins|koin)\b")
+SEND_MONEY = rx(r"bi[ -]?fast|kirim uang|uang terkirim|pindah dana")
 STATUS_PREFIX = rx(r"^status transaksi(?=$|[: ])[: ]*")
 METHOD_VALUE = rx(rf"(?:(?:saldo|bank) )?(?:{METHODS})(?: / QRIS)?")
 
@@ -657,7 +658,8 @@ def review(original, blocked):
     if name and not shop and (collapse_ocr_spacing(name).strip(" .-()[]").lower() != "fail"
                               or len(lines) - len(others) != 1):
         others = lines
-    if has_unpaid_status(others) or any(re.search(r"\btransfer\b", line, re.I) for line in others):
+    if has_unpaid_status(others) or any(
+            re.search(r"\btransfer\b", line, re.I) or SEND_MONEY.fullmatch(line) for line in others):
         amount = None
     return amount, shop, day
 
@@ -675,6 +677,17 @@ def split_status(first, second):
     return not BLOCKED.fullmatch(first) and not BLOCKED.fullmatch(second)
 
 
+def has_point_source(lines, name):
+    sources = [i for i, line in enumerate(lines) if POINT_SOURCE.match(line)]
+    if len(sources) != 1:
+        return bool(sources)
+    index = sources[0]
+    # Only a shop directly under its label can account for a single points row.
+    return not (index and lines[index] == name and classify(lines[index - 1]) == ("merchant", "")
+                and re.match(r"(?:pakai|tukar) (?:koin|poin) ", name, re.I)
+                and (SHOP.search(name) or name.lower().endswith(" cafe")))
+
+
 def _read_receipt(lines, for_review):
     rows = list(pair_columns(lines))
     name, shop_clear = read_shop(rows)
@@ -686,7 +699,13 @@ def _read_receipt(lines, for_review):
     amount, paid = (None, False) if blocked else read_payment(rows)
     clear = bool(paid and shop_clear and date_clear and has_purchase(rows, lines, name)
                  and all(known_detail(kind, value) for kind, value in rows)
-                 and not any(POINT_SOURCE.match(line) for line in lines))
+                 and not has_point_source(lines, name))
     if for_review and not clear:
-        amount, name, day = review(lines, blocked)
+        # A generic success and a recipient alone can be a personal transfer.
+        personal = (any(kind == "success" and re.fullmatch(r"(?:transaksi )?(?:berhasil|sukses)", value, re.I)
+                        for kind, value in rows)
+                    and not any(kind in ("merchant", "shop") for kind, _ in rows)
+                    and any(kind == "recipient" and valid_name(value) and not SHOP.search(value)
+                            and not re.search(r"\b(?:cell|cafe)\b", value, re.I) for kind, value in rows))
+        amount, name, day = review(lines, blocked or personal)
     return Receipt(amount, name[:100].rstrip() if name else None, day, clear)

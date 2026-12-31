@@ -15,7 +15,7 @@ uv run fastapi dev main.py --no-proxy-headers
 
 `cp` cukup sekali, untuk membuat setelan di komputermu. `alembic upgrade head` membuat atau memperbarui tabel database, jadi jalankan lagi setiap ada migrasi baru.
 
-Setelan awal memakai SQLite. Untuk PostgreSQL, buat database kosong dan ubah `DATABASE_URL` di `.env` sebelum menjalankan migrasi, misalnya `DATABASE_URL=postgresql+psycopg://strugo@localhost/strugo`. Jika alamat dari penyedia diawali `postgres://`, ganti awalan itu dengan `postgresql+psycopg://`. Data SQLite tidak ikut pindah.
+Setelan awal memakai SQLite. Untuk PostgreSQL, buat database kosong dan ubah `DATABASE_URL` di `.env` sebelum menjalankan migrasi, misalnya `DATABASE_URL=postgresql+psycopg://strugo@localhost/strugo`. Jika alamat dari penyedia diawali `postgres://`, ganti awalan itu dengan `postgresql+psycopg://`. Tulis karakter khusus dalam kata sandi dengan percent-encoding, misalnya `@` menjadi `%40` dan `&` dalam `?password=` menjadi `%26`. Data SQLite tidak ikut pindah.
 
 Isi `GOOGLE_CLIENT_ID` di `.env` dengan ID klien OAuth Google untuk server Strugo. Server memakainya untuk memastikan token Google ditujukan ke Strugo.
 

@@ -1,5 +1,7 @@
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy import make_url
+from sqlalchemy.exc import ArgumentError
 
 
 class Settings(BaseSettings):
@@ -8,6 +10,21 @@ class Settings(BaseSettings):
     database_url: str
     google_client_id: str
     api_docs: bool = False
+
+    @field_validator("database_url")
+    @classmethod
+    def validate_database_url(cls, value: str) -> str:
+        try:
+            host = make_url(value).host
+        except (ArgumentError, ValueError):
+            pass
+        else:
+            if not host or "@" not in host:
+                return value
+        raise ValueError(
+            "DATABASE_URL tidak valid. Karakter khusus dalam kata sandi harus "
+            "ditulis dalam bentuk percent-encoded, misalnya @ menjadi %40."
+        )
 
     @field_validator("google_client_id")
     @classmethod

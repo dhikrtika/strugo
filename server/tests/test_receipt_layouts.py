@@ -501,3 +501,205 @@ def test_control_removal_stays_fast(letter, ending):
     result = preview(text)
     assert process_time() - start < 0.1
     assert result.amount is result.merchant is result.spent_on is None
+
+
+@pytest.mark.parametrize("heading", [
+    "BI-FAST\nTransaksi Berhasil\nKe: Rani",
+    "KIRIM UANG\nBerhasil\nPenerima Rani Putri",
+    "uang terkirim\nBerhasil\nPenerima: Rani",
+    "Transaksi Berhasil\nPindah Dana",
+    "Ke\nRani\nTransaksi Berhasil",
+    "Berhasil\nPenerima: Rani Putri",
+])
+def test_issue55_personal_payment(heading):
+    result = preview(f"{heading}\nTotal Rp25.000\nTanggal: 12 Mar 2026\nSalinan")
+    assert result.amount is None and not result.is_clear
+
+
+@pytest.mark.parametrize("detail", [
+    "Ke: Kopi Senja", "Penerima\nKantin Pagi", "Merchant Kirim Uang Cell",
+    "Ke: Kirim Uang Cell", "Penerima\nToko Pindah Dana", "Penerima Tukar Koin Cafe",
+    "Merchant: Toko Pindah Dana", "Kopi Uji\nUntuk kirim uang gunakan aplikasi",
+])
+def test_issue55_shop_payment(detail):
+    assert preview(f"Pembayaran QRIS Berhasil\n{detail}\nTotal Rp25.000\nSalinan").amount == 25000
+
+
+@pytest.mark.parametrize("name", ["Pakai Koin Laundry", "TUKAR POIN MART", "tukar koin cafe", "Tukar Poin Alfamart"])
+@pytest.mark.parametrize("label", ["Merchant\n", "Nama Merchant:\n", "Merchant: "])
+def test_issue55_points_in_shop_name(name, label):
+    text = f"Pembayaran QRIS Berhasil\n{label}{name}\nTotal Rp25.000"
+    result = read_receipt(text)
+    assert result.is_clear == ("\n" not in label)
+    assert (result.amount, result.merchant) == (25000, name)
+    assert preview(text).amount == 25000
+
+
+@pytest.mark.parametrize("detail", [
+    "Pakai Kopi Points\nMerchant\nPakai Koin Laundry",
+    "Merchant:\nPakai Koin Laundry\nTukar Poin",
+    "Merchant\nTukar Poin Mart\nTukar Poin Mart",
+    "Pakai Koin Laundry\nMerchant\nPakai Koin Laundry",
+    "Merchant\nPakai Kopi Points",
+    "Merchant\nPakai Koin",
+    "Lunas\nTukar Poin Mart",
+    "Penerima\nTukar Poin Mart",
+])
+def test_issue55_points_payment(detail):
+    assert not read_receipt(f"Pembayaran QRIS Berhasil\n{detail}\nTotal Rp25.000").is_clear
+
+
+@pytest.mark.parametrize("detail", [
+    "Lunas\nPenerima: Studio Pagi", "Pembayaran Berhasil\nPenerima: Langit Cerah",
+    "Sukses\nWarung Pagi\nPenerima: Rumah Senja", "Pembayaran QRIS Berhasil\nKe: Studio Pagi",
+])
+def test_issue55_payment_evidence_with_recipient(detail):
+    assert preview(f"{detail}\nTotal Rp25.000").amount == 25000
+
+
+@pytest.mark.parametrize("heading", [
+    "Pembayaran QRIS\nBerhasil\nPenerima: Rani Putri",
+    "Transaksi Berhasil\nQRIS\nKe: Studio Pagi",
+    "Berhasil\nPenerima: Studio Pagi\nMetode Pembayaran: QRIS",
+    "Berhasil\nPenerima: Studio Pagi\nMetode Pembayaran\nQRIS",
+    "Jenis Transaksi: Pembayaran QRIS\nTransaksi Berhasil\nPenerima: Ayam Geprek Bu Rani",
+    "Jenis Transaksi\nQRIS Bayar\nTransaksi Berhasil\nPenerima: Rani",
+    "Pembayaran QRIS Berhasil\nMerchant: Kopi Uji\nBI-FAST",
+    "Pembayaran QRIS Berhasil\nMerchant: Studio Pagi\nMetode\nBI-FAST",
+    "Pembayaran QRIS Berhasil\nMerchant: Kopi Uji\nSalinan\nKirim Uang",
+    "Pembayaran QRIS Berhasil\nKopi Uji\nBI-FAST",
+    "Pembayaran QRIS Berhasil\nPenerima: Kopi Uji\nBI-FAST",
+    "Pembayaran QRIS Berhasil\nMerchant: Kopi Uji\nKirim uang ke semua bank gratis",
+    "Pembayaran QRIS Berhasil\nMerchant: Kopi Uji\nPindah dana ke rekening lain gratis",
+])
+def test_qris_payment_keeps_preview_amount(heading):
+    text = f"{heading}\nTotal Rp25.000\nTanggal: 12 Mar 2026"
+    assert preview(text).amount == 25000
+    assert not read_receipt(text).is_clear
+
+
+@pytest.mark.parametrize("method", [
+    "Jenis Transaksi: QRIS", "Metode: QRIS", "Metode Transaksi: QRIS", "Tipe Transaksi: QRIS",
+    "Sumber Dana: QRIS", "Transaksi QRIS", "Pembayaran via QRIS", "Metode Pembayaran: GoPay / QRIS",
+    "Pembayaran dengan QRIS", "Struk QRIS", "NMID: ID1023", "No. Referensi QRIS: 123456",
+])
+def test_qris_evidence_overrides_personal_transfer_in_preview(method):
+    for detail in ("Penerima: Rani Putri", "Merchant: Studio Pagi\nBI-FAST"):
+        text = f"{method}\nTransaksi Berhasil\n{detail}\nTotal Rp25.000\nTanggal: 12 Mar 2026"
+        assert preview(text).amount == 25000
+        assert not read_receipt(text).is_clear
+
+
+@pytest.mark.parametrize("detail", [
+    "RRN: 123456", "Transfer QRIS", "Jenis Transaksi: Antar Bank", "Promo QRIS", "QRIS",
+    "Info Transaksi QRIS", "Jenis Transaksi: QRISku",
+])
+def test_reference_or_footer_is_not_qris_payment_evidence(detail):
+    assert preview(f"Transaksi Berhasil\nKe: Rani\nTotal Rp25.000\n{detail}").amount is None
+
+
+@pytest.mark.parametrize("heading", [
+    "GoPay\nKirim uang ke Andi\nBerhasil", "SeaBank\nBerhasil\nBI-FAST ke Riko",
+    "Transaksi Berhasil!\nKe: Rani", "Berhasil ✅\nKe: Rani", "Status: Berhasil\nKe: Rani",
+    "Transaksi Selesai\nKe: Rani", "Transaction Successful\nKe: Rani", "Sukses\nKe: Rani",
+    "Transaksi Berhasil\nPindah Dana Berhasil", "Transaksi Berhasil\nPindah Dana:",
+    "Transaksi Berhasil\nUang Terkirim ✅", "Transaksi Berhasil\nJenis Transaksi: BI-FAST",
+    "Transaksi Berhasil\nJenis Transaksi: Kirim Uang",
+    "Status Transaksi: Berhasil\nKe: Rani", "Completed\nKe: Rani", "Berhasil\nMetode: BI-FAST",
+    "Transaksi Anda Berhasil\nKe: Rani", "Transaksi Berhasil Diproses\nKe: Rani",
+    "✅ Transaksi Berhasil\nKe: Rani",
+])
+def test_money_sent_to_a_person(heading):
+    text = f"{heading}\nTotal Rp25.000\nTanggal: 12 Mar 2026"
+    assert preview(text).amount is None
+    assert not read_receipt(text).is_clear
+
+
+@pytest.mark.parametrize("heading", [
+    "Kirim Uang", "Uang Terkirim", "Pindah Dana", "BI-FAST", "BI FAST", "BIFAST",
+    "Kirim uang kepada Wati", "Kirim Uang Ke: Irfan", "Kirim Uang Berhasil ke Dini",
+    "Uang berhasil dikirim ke Dika", "Uang Berhasil Dikirim", "Pindah Dana Ke: Citra",
+    "BI-FAST Ke: Putu Ayu", "Kirim Dana",
+    "Metode Pembayaran: BI-FAST", "Payment Method: BI-FAST",
+])
+def test_send_money_without_recipient(heading):
+    assert preview(f"Transaksi Berhasil\n{heading}\nTotal Rp25.000").amount is None
+
+
+@pytest.mark.parametrize("detail", [
+    "Kirim Uang ke Rani", "Jenis Transaksi: BI-FAST", "Uang Terkirim", "Kirim uang dengan aman",
+])
+def test_send_money_only_clears_amount_without_qris_or_shop(detail):
+    assert preview(TOTAL + detail).amount == 25000
+    assert preview(TOTAL.replace("QRIS ", "") + detail).amount == 25000
+    assert preview(f"Transaksi Berhasil\n{detail}\nTotal Rp25.000\nTanggal: 12 Mar 2026\nSalinan").amount is None
+
+
+@pytest.mark.parametrize("heading", [
+    "Pembayaran Berhasil\nMerchant: Kopi Uji\nKirim Uang",
+    "Pembayaran Berhasil\nMerchant: Kopi Uji\nKirim uang ke semua bank gratis",
+    "Pembayaran Berhasil\nMerchant: Studio Pagi\nBI-FAST",
+    "Lunas\nKopi Uji\nKirim uang ke semua bank gratis",
+])
+def test_shop_purchase_keeps_amount_with_transfer_menu(heading):
+    assert preview(f"{heading}\nTotal Rp25.000\nTanggal: 12 Mar 2026").amount == 25000
+
+
+@pytest.mark.parametrize("label", ["Merchant", "Nama Merchant:", "Dibayar ke"])
+@pytest.mark.parametrize("name", ["Mixue", "Starbucks", "KFC", "Lawson"])
+@pytest.mark.parametrize("menu", ["Kirim Uang", "Kirim uang ke semua bank gratis", "BI-FAST"])
+def test_shop_below_merchant_label_keeps_only_amount(label, name, menu):
+    text = f"Pembayaran Berhasil\n{label}\n{name}\n{menu}\nTotal Rp25.000"
+    result = preview(text)
+    assert result.amount == 25000 and result.merchant is None
+    assert not result.is_clear and not read_receipt(text).is_clear
+
+
+def test_shop_below_toko_label_keeps_amount():
+    result = preview("Transaksi Berhasil\nToko\nKopi Uji\nKirim Uang\nTotal Rp25.000")
+    assert result.amount == 25000 and result.merchant is None and not result.is_clear
+
+
+@pytest.mark.parametrize("heading", [
+    "Transaksi Berhasil\nKe: Kopi Uji\nKirim Uang", "Kirim Uang\nBerhasil\nKe: Kopi Rani",
+    "Kirim Uang\nBerhasil\nMerchant: BCA", "Kirim Uang\nBerhasil\nMerchant\nMixue\nKe: Rani",
+    "Kirim Uang\nBerhasil\nMerchant\nUnknown", "Berhasil\nMerchant\nBI-FAST",
+    "Kirim Uang\nBerhasil\nMerchant\nRef\nMixue\nABC",
+])
+def test_transfer_needs_a_clear_shop_to_keep_amount(heading):
+    assert preview(f"{heading}\nTotal Rp25.000").amount is None
+
+
+@pytest.mark.parametrize("detail", [
+    "Gunakan BI-FAST untuk kirim uang", "Ke: BCA", "Kirim Uangnya Lusa",
+    "Merchant\nKirim Uang Cell", "Penerima\nKirim Uang Cell", "Penerima: Toko Pindah Dana",
+    "Ke: Rani\nMerchant: Studio Pagi", "Ke: Rani\nWarung Pagi", "Ke: Kopi Pagi",
+    "Ke: Mulia Cell", "Ke: Garden Cafe", "Penerima: Restoran Padang", "Penerima: Resto Padang",
+    "Penerima: Barbershop Pagi",
+])
+def test_generic_success_without_a_personal_transfer(detail):
+    text = f"Transaksi Berhasil\n{detail}\nTotal Rp25.000\nTanggal: 12 Mar 2026"
+    assert preview(text + "\nSalinan").amount == 25000
+    assert read_receipt(text).is_clear == (detail == "Ke: Kopi Pagi")
+
+
+@pytest.mark.parametrize("shop", ["Seblak Teh Ani", "Kopi Uji", "Tukar Poin Mart"])
+@pytest.mark.parametrize("detail, total", [
+    ("Koin Shopee Rp2.000", "48.000"), ("Koin Rp25.000", "25.000"),
+    ("Koin Shopee Rp25.000", "25.000"), ("Poin 25.000", "25.000"),
+    ("Poin\nIDR 2,000", "25.000"), ("Koin Shopee\n25000", "25.000"),
+    ("Koin Digunakan 25.000", "25.000"),
+])
+def test_possible_points_payment(shop, detail, total):
+    text = f"Pembayaran QRIS Berhasil\nMerchant\n{shop}\n{detail}\nTotal Rp{total}\nTanggal: 12 Mar 2026"
+    assert not read_receipt(text).is_clear
+    assert preview(text).amount is None
+
+
+@pytest.mark.parametrize("detail", [
+    "Koin Shopee didapat: 250", "Koin Shopee didapat: 25000", "Poin 2.000", "Koin 200",
+    "Koin Shopee 100", "Saldo Rp25.000", "Koin Rp0", "Poin Rp0", "Poin Anda 120",
+])
+def test_points_balance_or_reward_still_saves(detail):
+    result = read_receipt(TOTAL + detail)
+    assert result.is_clear and result.amount == 25000

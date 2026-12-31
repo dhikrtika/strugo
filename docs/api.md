@@ -96,9 +96,9 @@ Kirim hanya header `Authorization`, tanpa isi dan tanpa ID pengguna. Server meng
 
 - Balasan 204 tanpa isi berarti akun baru saja dihapus. App menghapus token dari HP.
 - Balasan 401 `invalid_session` pada percobaan pertama hanya berarti sesi sudah tidak valid. App tidak bisa menyimpulkan bahwa akun sudah dihapus.
-- Jika koneksi putus atau server membalas 500 `server_error`, akun mungkin sudah dihapus. Kirim ulang `DELETE /v1/account` dengan token yang sama. Jangan periksa dengan `GET` karena permintaan pertama mungkin masih berjalan.
-- Selama hasilnya belum pasti, simpan token dan jangan logout dengan token itu. Tampilkan “Penghapusan akun belum bisa dipastikan”, bukan “belum dihapus”.
-- Jika percobaan ulang dibalas 401 `invalid_session`, anggap akun sudah dihapus dan hapus token hanya jika app tidak logout dengan token itu dan `expires_at` yang disimpan app masih minimal 1 hari lagi. Jam HP bisa keliru. Jika salah satu syarat tidak terpenuhi, hasilnya tetap belum pasti.
+- Jika app tidak menerima balasan 204 atau 401, hasilnya belum pasti. Ini termasuk saat koneksi putus atau app menerima balasan 500, 502 atau 504. Kirim ulang `DELETE /v1/account` dengan token yang sama. Jangan periksa dengan `GET` karena permintaan pertama mungkin masih berjalan.
+- Selama belum ada balasan 204 atau 401, simpan token dan jangan logout dengan token itu. Simpan juga status “Penghapusan akun belum bisa dipastikan” dan tampilkan lagi saat app dibuka kembali. Jangan tampilkan “belum dihapus”.
+- Jika percobaan ulang dibalas 401 `invalid_session`, periksa apakah app belum pernah logout dengan token itu dan apakah `expires_at` yang disimpan app masih minimal 1 hari lagi. Batas 1 hari ini untuk berjaga-jaga jika jam HP keliru. Jika kedua syarat terpenuhi, anggap akun sudah dihapus dan hapus token. Jika salah satu syarat tidak terpenuhi, hapus token, beri tahu bahwa hasilnya belum pasti, lalu minta pengguna login lagi. Jika datanya masih ada, akun belum dihapus dan bisa dihapus lagi.
 
 ## Kirim masukan
 

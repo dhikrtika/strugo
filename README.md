@@ -1,78 +1,78 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/strugo-logo-dark.svg">
-    <img src="docs/images/strugo-logo-light.svg" width="320" alt="Logo Strugo: struk hijau yang tersenyum sambil berkedip, di sebelah tulisan Strugo">
+    <img src="docs/images/strugo-logo-light.svg" width="320" alt="Strugo wordmark beside a winking green receipt">
   </picture>
 </p>
 
 <p align="center">
-  Habis bayar pakai QRIS, bagikan struknya ke Strugo.<br>
-  Tujuannya: pengeluaranmu tercatat dan sisa budget bulan ini kelihatan.
+  Share a QRIS receipt with Strugo to record a payment without typing it in.
 </p>
 
 <p align="center">
-  <a href="#cara-kerja">Cara kerja</a> ·
-  <a href="#jalankan-sendiri">Jalankan sendiri</a> ·
-  <a href="#status-dan-rencana">Status</a> ·
-  <a href="docs/api.md">Format API</a>
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#run-from-source">Run from source</a> ·
+  <a href="#whats-next">What’s next</a> ·
+  <a href="docs/api.md">API guide (in Indonesian)</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/dhikrtika/strugo/actions/workflows/app-ci.yml"><img src="https://github.com/dhikrtika/strugo/actions/workflows/app-ci.yml/badge.svg?branch=main" alt="Hasil pemeriksaan otomatis aplikasi di main"></a>
-  <a href="https://github.com/dhikrtika/strugo/actions/workflows/server.yml"><img src="https://github.com/dhikrtika/strugo/actions/workflows/server.yml/badge.svg?branch=main" alt="Hasil pemeriksaan otomatis server di main"></a>
+  <a href="https://github.com/dhikrtika/strugo/actions/workflows/app-ci.yml"><img src="https://github.com/dhikrtika/strugo/actions/workflows/app-ci.yml/badge.svg?branch=main" alt="App CI on main"></a>
+  <a href="https://github.com/dhikrtika/strugo/actions/workflows/server.yml"><img src="https://github.com/dhikrtika/strugo/actions/workflows/server.yml/badge.svg?branch=main" alt="Server checks on main"></a>
 </p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/layar-beranda-dark.png">
-    <img src="docs/images/layar-beranda-light.png" width="31%" alt="Rancangan layar Beranda: tumpukan kartu Oktober, November, dan Desember, dengan pengeluaran bulan ini Rp1.285.000 dan sisa Rp715.000">
+    <img src="docs/images/layar-beranda-light.png" width="31%" alt="Home design showing monthly spending cards, recent expenses and a lime receipt-shaped plus button in the center of the bottom bar">
   </picture>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/layar-budget-dark.png">
-    <img src="docs/images/layar-budget-light.png" width="31%" alt="Rancangan layar Budget: sisa Rp715.000 dari budget Rp2.000.000 dan tombol Ubah budget">
+    <img src="docs/images/layar-budget-light.png" width="31%" alt="Budget design showing Rp715,000 left out of Rp2,000,000 and a lime receipt-shaped plus button in the center of the bottom bar">
   </picture>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/layar-struk-dark.png">
-    <img src="docs/images/layar-struk-light.png" width="31%" alt="Rancangan layar struk tersimpan: Rp24.000 sudah tercatat, lengkap dengan total bulan ini dan sisa budget">
+    <img src="docs/images/layar-struk-light.png" width="31%" alt="Saved receipt design showing a Rp24,000 purchase at Kopi Kenangan Kampus, the monthly total and the remaining budget">
   </picture>
 </p>
 
-<p align="center"><sub>Ini rancangan tampilan baru dengan data contoh. Layarnya belum dibuat di aplikasi.</sub></p>
+<p align="center"><sub>These designs use sample data. The screens shown here haven’t been built yet.</sub></p>
 
-Strugo adalah aplikasi open source untuk mahasiswa di Indonesia yang sering bayar pakai QRIS dan ingin tahu uangnya masih cukup sampai akhir bulan. Proyek ini masih dikembangkan dan belum dirilis.
+Strugo is an open-source expense tracker for students in Indonesia. You can save QRIS payments straight from your payment app and enter cash purchases by hand. The app is in Indonesian.
 
-## Yang sudah bisa
+Strugo hasn’t been released yet. The Android build hasn’t been tested on a physical phone, and there’s no iPhone build yet.
 
-Di aplikasi Android:
+## Features
 
-- **Masuk dengan Google.** Kamu tetap masuk setelah aplikasi ditutup.
-- **Bagikan struk.** Pilih Strugo dari menu Bagikan. Teks di gambarnya dibaca di HP.
-- **Catat sendiri.** Isi form untuk bayar tunai atau struk yang tidak terbaca.
-- **Cegah catatan dobel.** Kalau struk yang sama sepertinya sudah tercatat, Strugo bertanya dulu.
+Here’s what you can do in the Android app.
 
-Server juga sudah bisa menampilkan daftar, mengubah, dan menghapus pengeluaran, serta menghitung budget dan sisanya. Layar untuk semua itu belum ada di aplikasi.
+- **Sign in with Google** and stay signed in when you reopen Strugo.
+- **Share a receipt image** from your payment app or gallery.
+- **Add an expense by hand** if you paid in cash or Strugo can’t read the receipt.
+- **Check a possible duplicate** before deciding whether to save it again.
 
-## Cara kerja
+The server can already list, edit and delete expenses, save a monthly budget and calculate how much you’ve spent and how much is left. The Android app doesn’t have screens for those features yet.
 
-1. Setelah bayar, tekan **Bagikan** pada gambar struk, lalu pilih **Strugo**.
-2. HP membaca teks di gambar dan hanya mengirim teksnya ke server.
-3. Server mengambil nominal, nama toko, dan tanggal, menyimpan ketiganya, lalu membuang teks struk.
-4. Server menghitung sisa budget bulan ini. Layar untuk melihatnya masih direncanakan di [#13](https://github.com/dhikrtika/strugo/issues/13).
+## How it works
 
-Strugo tidak menebak nominal. Kalau struknya kurang jelas, tidak ada yang disimpan dan kamu diminta mengisi form sendiri. Saat ini hal itu masih sering terjadi.
+1. Open your QRIS receipt image, tap **Share** and choose **Strugo**.
+2. Strugo reads the text on your phone and sends that text to the server. The image stays on your phone.
+3. The server looks for the amount, merchant and date. If the receipt is clear, it saves the expense. If the amount, merchant and date match an existing entry, Strugo asks you first.
 
-## Privasi
+If Strugo can’t read the amount reliably, it saves nothing and offers a form so you can enter the expense yourself.
 
-- Gambar struk tetap di HP dan tidak pernah dikirim ke server.
-- Teks struk dibuang segera setelah data transaksi diambil, dan tidak pernah dicatat di log.
-- Struk asli dan berkas `.env` tidak boleh masuk ke Git.
-- Contoh struk dan pengujian hanya memakai data fiktif.
+## Privacy
 
-## Jalankan sendiri
+- Receipt images stay on your phone. Strugo never sends them to the server.
+- Strugo discards the receipt text after extracting the transaction details and never logs it.
+- Keep real receipts and `.env` files out of Git.
+- Use only fictional data in examples and tests.
 
-Belum ada aplikasi yang bisa diunduh, jadi kamu perlu menjalankannya dari kode.
+## Run from source
 
-**Server** butuh [uv](https://docs.astral.sh/uv/getting-started/installation/):
+To try Strugo before release, run the server and the Android app locally.
+
+**Server** — Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run the following commands.
 
 ```sh
 git clone https://github.com/dhikrtika/strugo.git
@@ -80,12 +80,12 @@ cd strugo/server
 uv sync
 cp .env.example .env
 uv run alembic upgrade head
-uv run fastapi dev main.py
+uv run fastapi dev main.py --no-proxy-headers
 ```
 
-Buka http://127.0.0.1:8000/health. Kalau muncul `{"status":"ok"}`, server sudah jalan.
+Open http://127.0.0.1:8000/health. You should see `{"status":"ok"}`.
 
-**Aplikasi** butuh Node.js 22, JDK 17, dan Android Studio dengan emulator. Buka terminal baru di folder `strugo`:
+**Android app** — Install Node.js 22, JDK 17 and Android Studio with an emulator. Open a new terminal in the `strugo` directory.
 
 ```sh
 cd app
@@ -95,46 +95,37 @@ npx expo prebuild --platform android --clean
 npx expo run:android
 ```
 
-Untuk masuk dengan Google, isi Client ID di kedua berkas `.env` dulu. Expo Go tidak cukup, karena login, menu Bagikan, dan pembaca teks butuh build Android sendiri.
+For Google sign-in, set the same Google web client ID in both `.env` files before starting the server and building the app. Google sign-in, Android sharing and on-device text recognition require a native Android build. Expo Go doesn’t include those modules.
 
-Panduan lengkap, termasuk pengaturan Google dan perintah tes: [server/README.md](server/README.md) dan [app/README.md](app/README.md).
+For Google setup and test commands, see the [server guide](server/README.md) and [app guide](app/README.md), both in Indonesian.
 
-## Teknologi
+## Technology
 
-| Bagian | Dibuat dengan |
-|---|---|
-| [Aplikasi](app/) | React Native, Expo, TypeScript, dan ML Kit untuk membaca teks di HP |
-| [Server](server/) | Python, FastAPI, SQLAlchemy, dan SQLite. Pindah ke PostgreSQL saat sudah online |
+| Component | Tools |
+| --- | --- |
+| [Android app](app/) | React Native, Expo, TypeScript and ML Kit for on-device text recognition |
+| [Server](server/) | Python, FastAPI, SQLAlchemy and SQLite |
 
-Format data antara aplikasi dan server ada di [docs/api.md](docs/api.md).
+The [API guide](docs/api.md) (in Indonesian) describes the data the app and server exchange.
 
-## Status dan rencana
+## What’s next
 
-Strugo belum pernah dicoba di HP Android asli, dan belum ada build iPhone. Android dikerjakan dulu, lalu iPhone.
+- [Fix issues before building the new screens and testing on a physical Android phone](https://github.com/dhikrtika/strugo/issues/33).
+- [View and edit expenses](https://github.com/dhikrtika/strugo/issues/11) and [delete entries](https://github.com/dhikrtika/strugo/issues/16).
+- [Set a monthly budget and see your spending and remaining balance](https://github.com/dhikrtika/strugo/issues/13).
+- [Use Strugo without signing in and keep your records on your phone](https://github.com/dhikrtika/strugo/issues/32).
 
-Berikutnya:
+Android comes first, with iPhone support planned for later.
 
-- [Perbaikan sebelum layar baru dan tes di HP asli](https://github.com/dhikrtika/strugo/issues/33)
-- [Daftar dan edit pengeluaran](https://github.com/dhikrtika/strugo/issues/11), lalu [hapus pengeluaran](https://github.com/dhikrtika/strugo/issues/16)
-- [Total dan sisa budget](https://github.com/dhikrtika/strugo/issues/13)
-- [Pakai Strugo tanpa login](https://github.com/dhikrtika/strugo/issues/32), dengan catatan yang disimpan di HP
-- Mencatat dari notifikasi pembayaran, masih berupa rencana
+## Contributing
 
-## Tim dan cara kerja
+[@dhikrtika](https://github.com/dhikrtika) maintains the [server](server/) and [@Niel-1](https://github.com/Niel-1) develops the [app](app/).
 
-Strugo adalah proyek portofolio kuliah yang dikerjakan berdua:
+1. Pick one issue and create a branch from `main`.
+2. Open a pull request against `main` and link the issue.
+3. Ask a teammate for a review and wait for approval.
+4. Choose **Squash and merge**.
 
-- [@dhikrtika](https://github.com/dhikrtika) mengurus [server](server/).
-- [@Niel-1](https://github.com/Niel-1) mengembangkan [aplikasi](app/).
+## License
 
-Setiap perubahan lewat lima langkah:
-
-1. Pilih satu issue.
-2. Buat branch dari `main`, misalnya `feat/baca-struk` atau `fix/tanggal-struk`.
-3. Buka pull request (PR) ke `main` dan tautkan issue.
-4. Minta satu review dari rekan tim dan tunggu persetujuannya.
-5. Gabungkan PR dengan **Squash and merge**.
-
-## Lisensi
-
-Strugo memakai [lisensi MIT](LICENSE).
+Strugo is available under the [MIT License](LICENSE).

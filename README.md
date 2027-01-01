@@ -36,7 +36,7 @@
   </picture>
 </p>
 
-<p align="center"><sub>These designs use sample data. The screens shown here haven’t been built yet.</sub></p>
+<p align="center"><sub>These are new designs with sample data. The screens shown here haven’t been built yet.</sub></p>
 
 Strugo is an open-source expense tracker for students in Indonesia. You can save QRIS payments straight from your payment app and enter cash purchases by hand. The app is in Indonesian.
 
@@ -63,7 +63,7 @@ If Strugo can’t read the amount reliably, it saves nothing and offers a form s
 
 ## Privacy
 
-- Receipt images stay on your phone. Strugo never sends them to the server.
+- Receipt images stay on your phone. Strugo sends only the text it reads from them to the server.
 - Strugo discards the receipt text after extracting the transaction details and never logs it.
 
 ## Run from source

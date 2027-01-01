@@ -65,8 +65,6 @@ If Strugo can’t read the amount reliably, it saves nothing and offers a form s
 
 - Receipt images stay on your phone. Strugo never sends them to the server.
 - Strugo discards the receipt text after extracting the transaction details and never logs it.
-- Keep real receipts and `.env` files out of Git.
-- Use only fictional data in examples and tests.
 
 ## Run from source
 
@@ -120,6 +118,8 @@ Android comes first, with iPhone support planned for later.
 ## Contributing
 
 [@dhikrtika](https://github.com/dhikrtika) maintains the [server](server/) and [@Niel-1](https://github.com/Niel-1) develops the [app](app/).
+
+Keep real receipts and `.env` files out of Git, and use only fictional data in examples and tests.
 
 1. Pick one issue and create a branch from `main`.
 2. Open a pull request against `main` and link the issue.

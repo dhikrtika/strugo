@@ -36,6 +36,7 @@ import { ReceiptShareView } from './ReceiptShareView';
 interface HomeScreenProps {
   readonly envResult: EnvResult;
   readonly receiptState?: ReceiptFlowState;
+  readonly queuedReceiptNotice?: string | null;
   readonly pendingManualExpense?: CreateManualExpensePayload | null;
   readonly pendingStorageError?: string | null;
   readonly isPendingStorageLoading?: boolean;
@@ -61,6 +62,7 @@ const NOOP = () => undefined;
 export function HomeScreen({
   envResult,
   receiptState = { status: 'idle' },
+  queuedReceiptNotice = null,
   pendingManualExpense = null,
   pendingStorageError = null,
   isPendingStorageLoading = false,
@@ -237,6 +239,7 @@ export function HomeScreen({
                 state={receiptState}
                 isSubmitting={receiptState.status === 'submitting'}
                 manualInputDisabled={pendingStorageError !== null}
+                queuedReceiptNotice={queuedReceiptNotice}
                 onConfirmDuplicate={onConfirmDuplicate}
                 onCancelDuplicate={onCancelDuplicate}
                 onRetry={onRetryReceipt}
@@ -245,6 +248,18 @@ export function HomeScreen({
               />
             ) : (
               <>
+                {queuedReceiptNotice ? (
+                  <View
+                    accessibilityRole="alert"
+                    style={styles.idleShareNotice}
+                    testID="home-queued-share-notice"
+                  >
+                    <Text style={styles.idleShareNoticeText}>
+                      {queuedReceiptNotice}
+                    </Text>
+                  </View>
+                ) : null}
+
                 {!pendingStorageError && pendingManualExpense ? (
                   <View
                     style={styles.pendingManualCard}
@@ -507,6 +522,18 @@ const styles = StyleSheet.create({
     ...typography.body,
     color: colors.textSecondary,
     marginBottom: spacing.xl,
+  },
+  idleShareNotice: {
+    borderRadius: radii.sm,
+    borderWidth: layout.hairline,
+    borderColor: colors.infoBorder,
+    backgroundColor: colors.infoSurface,
+    padding: spacing.md,
+    marginBottom: spacing.lg,
+  },
+  idleShareNoticeText: {
+    ...typography.body,
+    color: colors.infoText,
   },
   pendingStorageErrorCard: {
     borderRadius: radii.card,

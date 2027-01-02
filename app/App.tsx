@@ -68,12 +68,28 @@ const FALLBACK_METRICS: Metrics = {
 const INJECTED_SESSION_EXPIRY = '2099-01-01T00:00:00Z';
 const SIGNED_OUT_SHARE_NOTICE =
   'Masuk dulu untuk menyimpan struk. Setelah masuk, bagikan ulang struk ini ke Strugo.';
+const SESSION_EXPIRED_QUEUED_RECEIPT_MESSAGE =
+  'Sesi berakhir sebelum struk yang antre diproses. Masuk lagi lalu bagikan ulang struknya.';
 const DEFAULT_FALLBACK_BANNER_MESSAGE =
   'Nominal tidak terbaca. Isi sendiri, ya.';
 const QUEUED_RECEIPT_BUSY_NOTICE =
   'Satu struk sudah antre diproses. Bagikan ulang struk terbaru setelah form ini selesai.';
 const QUEUED_RECEIPT_ERROR_NOTICE =
   'Gagal menerima struk baru. Struk sebelumnya tetap antre dan akan diproses setelah form selesai.';
+const INFLIGHT_RECEIPT_QUEUED_NOTICE =
+  'Struk berikutnya masuk antrean dan akan diproses setelah struk ini ditutup.';
+const INFLIGHT_RECEIPT_QUEUE_FULL_NOTICE =
+  'Satu struk sudah antre diproses. Bagikan ulang struk terbaru setelah antrean selesai.';
+const INFLIGHT_RECEIPT_SAME_FILE_NOTICE =
+  'Struk sebelumnya masih diproses. Bagikan ulang struk berikutnya setelah selesai.';
+const INFLIGHT_RECEIPT_ISOLATION_FAILED_NOTICE =
+  'Gagal menyiapkan antrean struk baru. Bagikan ulang struk berikutnya setelah struk ini selesai.';
+const INFLIGHT_RECEIPT_UNSUPPORTED_NOTICE =
+  'Hanya gambar struk yang dapat dibagikan ke Strugo.';
+const INFLIGHT_RECEIPT_UNSUPPORTED_WITH_QUEUE_NOTICE =
+  'Hanya gambar struk yang dapat dibagikan ke Strugo. Struk berikutnya tetap antre.';
+const INFLIGHT_RECEIPT_ERROR_WITH_QUEUE_NOTICE =
+  'Gagal menerima struk baru. Struk berikutnya tetap antre dan akan diproses setelah struk ini ditutup.';
 const DEFAULT_PENDING_HYDRATION_ERROR_MESSAGE =
   'Gagal membaca catatan manual yang tersimpan di HP. Coba lagi untuk memastikan tidak ada data ganda.';
 const DEFAULT_PENDING_HYDRATION_TIMEOUT_ERROR_MESSAGE =
@@ -119,7 +135,7 @@ type DeferredShareEvent =
   | {
       readonly kind: 'image';
       readonly originalUri: string;
-      readonly isolatedUriPromise: Promise<string>;
+      readonly isolatedUriPromise: Promise<string | null>;
     }
   | { readonly kind: 'unsupported'; readonly message?: string };
 
@@ -317,6 +333,10 @@ export function StrugoApp({
   const [signedOutShareNotice, setSignedOutShareNotice] = useState<
     string | null
   >(null);
+  const [
+    sessionExpiredQueuedReceiptNotice,
+    setSessionExpiredQueuedReceiptNotice,
+  ] = useState<string | null>(null);
   const [manualExpenseModal, setManualExpenseModal] =
     useState<ManualExpenseModalState>({ open: false });
   const [pendingHydration, setPendingHydration] =
@@ -327,6 +347,11 @@ export function StrugoApp({
   const [deferredShareNotice, setDeferredShareNotice] = useState<string | null>(
     null
   );
+  const [receiptShareNotice, setReceiptShareNotice] = useState<string | null>(
+    null
+  );
+  const receiptShareNoticeRef = useRef<string | null>(receiptShareNotice);
+  receiptShareNoticeRef.current = receiptShareNotice;
 
   const {
     hasShareIntent,
@@ -346,6 +371,8 @@ export function StrugoApp({
   const manualExpenseOpenRef = useRef(false);
   const deferredShareRef = useRef<DeferredShareEvent | null>(null);
   const deferredShareGenRef = useRef(0);
+  const isFlushingDeferredShareRef = useRef(false);
+  const authBannerKindRef = useRef(authBanner?.kind ?? null);
   const currentLaunchReceiptUrisRef = useRef<Set<string>>(new Set());
   const hasRunStartupSweepRef = useRef(false);
   const pendingHydrationGenRef = useRef(0);
@@ -358,6 +385,7 @@ export function StrugoApp({
   });
 
   manualExpenseOpenRef.current = manualExpenseModal.open;
+  authBannerKindRef.current = authBanner?.kind ?? null;
 
   useEffect(() => {
     cleanupCachedImageRef.current = cleanupCachedImage;
@@ -369,12 +397,16 @@ export function StrugoApp({
 
   const discardDeferredShare = useCallback(() => {
     deferredShareGenRef.current += 1;
+    isFlushingDeferredShareRef.current = false;
     const pending = deferredShareRef.current;
     deferredShareRef.current = null;
     setDeferredShareNotice(null);
+    setReceiptShareNotice(null);
     if (pending?.kind === 'image') {
       void pending.isolatedUriPromise.then((isolatedUri) => {
-        void cleanupCachedImageRef.current(isolatedUri);
+        if (isolatedUri) {
+          void cleanupCachedImageRef.current(isolatedUri);
+        }
       });
     }
   }, []);
@@ -393,7 +425,7 @@ export function StrugoApp({
           return true;
         }
         const isolatedUri = await deferred.isolatedUriPromise;
-        if (areSameLocalFileUri(isolatedUri, candidateUri)) {
+        if (isolatedUri && areSameLocalFileUri(isolatedUri, candidateUri)) {
           return true;
         }
       }
@@ -518,8 +550,12 @@ export function StrugoApp({
         setManualExpenseModal({ open: false });
         setPendingHydration(null);
         setLastSavedManualExpense(null);
+        const hadQueuedReceipt = deferredShareRef.current?.kind === 'image';
         safeClearPendingStorage();
         discardDeferredShare();
+        setSessionExpiredQueuedReceiptNotice(
+          hadQueuedReceipt ? SESSION_EXPIRED_QUEUED_RECEIPT_MESSAGE : null
+        );
         onSessionExpired?.(message, rejectedToken);
       }
     },
@@ -533,6 +569,8 @@ export function StrugoApp({
 
   const {
     state: receiptState,
+    isInFlight: isReceiptInFlight,
+    getActiveImageUri: getActiveReceiptImageUri,
     processSharedImage,
     confirmDuplicate,
     cancelDuplicate,
@@ -552,28 +590,65 @@ export function StrugoApp({
     onOpenManualInput,
   });
 
+  const receiptStateRef = useRef(receiptState);
+  receiptStateRef.current = receiptState;
+
   const flushDeferredShare = useCallback(() => {
     const pending = deferredShareRef.current;
-    deferredShareRef.current = null;
-    setDeferredShareNotice(null);
     if (!pending) {
       return false;
     }
 
-    if (pending.kind === 'image') {
-      const gen = deferredShareGenRef.current;
-      void pending.isolatedUriPromise.then((isolatedUri) => {
-        if (gen !== deferredShareGenRef.current) {
-          void cleanupCachedImageRef.current(isolatedUri);
-          return;
-        }
-        void processSharedImage(isolatedUri);
-      });
-    } else {
+    if (pending.kind === 'unsupported') {
+      deferredShareRef.current = null;
+      setDeferredShareNotice(null);
+      setReceiptShareNotice(null);
       reportUnsupportedShare(pending.message);
+      return true;
     }
+
+    if (isFlushingDeferredShareRef.current) {
+      return true;
+    }
+
+    isFlushingDeferredShareRef.current = true;
+    const gen = deferredShareGenRef.current;
+
+    void pending.isolatedUriPromise.then((isolatedUri) => {
+      if (
+        gen !== deferredShareGenRef.current ||
+        deferredShareRef.current !== pending
+      ) {
+        return;
+      }
+
+      isFlushingDeferredShareRef.current = false;
+
+      if (isolatedUri === null) {
+        deferredShareRef.current = null;
+        return;
+      }
+
+      if (manualExpenseOpenRef.current) {
+        return;
+      }
+
+      if (isReceiptInFlight() || receiptStateRef.current.status !== 'idle') {
+        setReceiptShareNotice((prev) => prev ?? INFLIGHT_RECEIPT_QUEUED_NOTICE);
+        return;
+      }
+
+      deferredShareRef.current = null;
+      setReceiptShareNotice((prev) =>
+        prev === INFLIGHT_RECEIPT_QUEUED_NOTICE ? null : prev
+      );
+      setDeferredShareNotice((prev) =>
+        prev === INFLIGHT_RECEIPT_QUEUED_NOTICE ? null : prev
+      );
+      void processSharedImage(isolatedUri);
+    });
     return true;
-  }, [processSharedImage, reportUnsupportedShare]);
+  }, [isReceiptInFlight, processSharedImage, reportUnsupportedShare]);
 
   const openManualFormFromResolvedPending = useCallback(
     (
@@ -581,7 +656,11 @@ export function StrugoApp({
       intent: QueuedManualOpenIntent
     ) => {
       manualExpenseOpenRef.current = true;
-      setDeferredShareNotice(null);
+      setDeferredShareNotice(
+        receiptShareNoticeRef.current === INFLIGHT_RECEIPT_QUEUED_NOTICE
+          ? null
+          : receiptShareNoticeRef.current
+      );
       const isResumingPending = resolvedPending !== null;
       const isEnteringFailedReceipt =
         !isResumingPending && intent.source === 'receipt_fallback';
@@ -622,7 +701,20 @@ export function StrugoApp({
       setManualExpenseModal({ open: false });
       setPendingHydration(null);
       setLastSavedManualExpense(null);
+      const hadQueuedReceipt = deferredShareRef.current?.kind === 'image';
       discardDeferredShare();
+      if (
+        !isSigningOut &&
+        authStatus === 'signed_out' &&
+        authBannerKindRef.current === 'session_expired' &&
+        hadQueuedReceipt
+      ) {
+        setSessionExpiredQueuedReceiptNotice(
+          SESSION_EXPIRED_QUEUED_RECEIPT_MESSAGE
+        );
+      } else if (activeToken !== null && switchedAwayFromAccount) {
+        setSessionExpiredQueuedReceiptNotice(null);
+      }
       if (isSigningOut || switchedAwayFromAccount) {
         safeClearPendingStorage();
       }
@@ -630,12 +722,14 @@ export function StrugoApp({
 
     if (isSigningOut) {
       setSignedOutShareNotice(null);
+      setSessionExpiredQueuedReceiptNotice(null);
       resetReceiptFlow();
       return;
     }
 
     if (statusChanged && authStatus === 'signed_in') {
       setSignedOutShareNotice(null);
+      setSessionExpiredQueuedReceiptNotice(null);
       resetReceiptFlow();
     }
   }, [
@@ -842,7 +936,11 @@ export function StrugoApp({
         const secondShareUris = [...allSharedFileUris];
         void firstQueued.isolatedUriPromise.then((isolatedUri) => {
           for (const fileUri of secondShareUris) {
-            if (fileUri !== isolatedUri) {
+            if (
+              isolatedUri === null ||
+              (fileUri !== isolatedUri &&
+                !areSameLocalFileUri(fileUri, isolatedUri))
+            ) {
               void cleanupCachedImageRef.current(fileUri);
             }
           }
@@ -879,6 +977,152 @@ export function StrugoApp({
       return;
     }
 
+    // Protect an active in-flight receipt (reading_ocr / submitting) or a queued
+    // receipt awaiting dismissal or async isolation flush from being silently
+    // aborted, overtaken, or replaced.
+    const activeOcrUri = getActiveReceiptImageUri();
+    const isReceiptFlowBusy =
+      isReceiptInFlight() || deferredShareRef.current?.kind === 'image';
+
+    if (isReceiptFlowBusy) {
+      if (deferredShareRef.current?.kind === 'image') {
+        const firstQueued = deferredShareRef.current;
+        const incomingUris = [...allSharedFileUris];
+        void firstQueued.isolatedUriPromise.then((isolatedUri) => {
+          const currentActiveOcrUri = getActiveReceiptImageUri();
+          for (const fileUri of incomingUris) {
+            const matchesIsolated =
+              isolatedUri !== null &&
+              (fileUri === isolatedUri ||
+                areSameLocalFileUri(fileUri, isolatedUri));
+            const matchesActiveOcr =
+              currentActiveOcrUri !== null &&
+              (fileUri === currentActiveOcrUri ||
+                areSameLocalFileUri(fileUri, currentActiveOcrUri));
+            if (!matchesIsolated && !matchesActiveOcr) {
+              void cleanupCachedImageRef.current(fileUri);
+            }
+          }
+        });
+        setReceiptShareNotice(
+          sharedImage
+            ? INFLIGHT_RECEIPT_QUEUE_FULL_NOTICE
+            : INFLIGHT_RECEIPT_UNSUPPORTED_WITH_QUEUE_NOTICE
+        );
+        return;
+      }
+
+      if (sharedImage) {
+        const matchesActiveOcrImage =
+          activeOcrUri !== null &&
+          (sharedImage.uri === activeOcrUri ||
+            areSameLocalFileUri(sharedImage.uri, activeOcrUri));
+
+        if (matchesActiveOcrImage) {
+          for (const fileUri of allSharedFileUris) {
+            const matchesActive =
+              fileUri === activeOcrUri ||
+              areSameLocalFileUri(fileUri, activeOcrUri);
+            if (!matchesActive) {
+              void cleanupCachedImageRef.current(fileUri);
+            }
+          }
+          setReceiptShareNotice(INFLIGHT_RECEIPT_SAME_FILE_NOTICE);
+          return;
+        }
+
+        for (const fileUri of allSharedFileUris) {
+          const matchesShared =
+            fileUri === sharedImage.uri ||
+            areSameLocalFileUri(fileUri, sharedImage.uri);
+          const matchesActiveOcr =
+            activeOcrUri !== null &&
+            (fileUri === activeOcrUri ||
+              areSameLocalFileUri(fileUri, activeOcrUri));
+          if (!matchesShared && !matchesActiveOcr) {
+            void cleanupCachedImageRef.current(fileUri);
+          }
+        }
+        currentLaunchReceiptUrisRef.current.add(sharedImage.uri);
+        const shareGen = deferredShareGenRef.current;
+        let queuedEntry: Extract<DeferredShareEvent, { readonly kind: 'image' }>;
+        const isolatedUriPromise: Promise<string | null> = isolateCachedImageRef
+          .current(sharedImage.uri)
+          .then(
+            (isolatedUri): string | null => {
+              const trimmedIsolated = isolatedUri.trim();
+              const didIsolateToDistinctUri =
+                trimmedIsolated.length > 0 &&
+                trimmedIsolated !== sharedImage.uri &&
+                !areSameLocalFileUri(trimmedIsolated, sharedImage.uri);
+              if (!didIsolateToDistinctUri) {
+                return null;
+              }
+              currentLaunchReceiptUrisRef.current.add(trimmedIsolated);
+              return trimmedIsolated;
+            },
+            () => null
+          )
+          .then((isolatedUri) => {
+            if (isolatedUri !== null) {
+              return isolatedUri;
+            }
+
+            const isStillActiveEntry =
+              shareGen === deferredShareGenRef.current &&
+              deferredShareRef.current === queuedEntry;
+            if (isStillActiveEntry) {
+              deferredShareRef.current = null;
+              isFlushingDeferredShareRef.current = false;
+              if (manualExpenseOpenRef.current) {
+                setDeferredShareNotice(INFLIGHT_RECEIPT_ISOLATION_FAILED_NOTICE);
+                if (receiptStateRef.current.status !== 'idle') {
+                  setReceiptShareNotice(
+                    INFLIGHT_RECEIPT_ISOLATION_FAILED_NOTICE
+                  );
+                }
+              } else if (receiptStateRef.current.status !== 'idle') {
+                setReceiptShareNotice(INFLIGHT_RECEIPT_ISOLATION_FAILED_NOTICE);
+              } else {
+                reportUnsupportedShare(INFLIGHT_RECEIPT_ISOLATION_FAILED_NOTICE);
+              }
+            }
+
+            const currentActiveOcrUri = getActiveReceiptImageUri();
+            const matchesCurrentActiveOcr =
+              currentActiveOcrUri !== null &&
+              (sharedImage.uri === currentActiveOcrUri ||
+                areSameLocalFileUri(sharedImage.uri, currentActiveOcrUri));
+            if (!matchesCurrentActiveOcr) {
+              void cleanupCachedImageRef.current(sharedImage.uri);
+            }
+
+            return null;
+          });
+
+        queuedEntry = {
+          kind: 'image',
+          originalUri: sharedImage.uri,
+          isolatedUriPromise,
+        };
+        deferredShareRef.current = queuedEntry;
+        setReceiptShareNotice(INFLIGHT_RECEIPT_QUEUED_NOTICE);
+      } else {
+        for (const fileUri of allSharedFileUris) {
+          const matchesActiveOcr =
+            activeOcrUri !== null &&
+            (fileUri === activeOcrUri ||
+              areSameLocalFileUri(fileUri, activeOcrUri));
+          if (!matchesActiveOcr) {
+            void cleanupCachedImageRef.current(fileUri);
+          }
+        }
+        setReceiptShareNotice(INFLIGHT_RECEIPT_UNSUPPORTED_NOTICE);
+      }
+      return;
+    }
+
+    setReceiptShareNotice(null);
     setLastSavedManualExpense(null);
 
     if (sharedImage) {
@@ -898,7 +1142,9 @@ export function StrugoApp({
   }, [
     authStatus,
     discardDeferredShare,
+    getActiveReceiptImageUri,
     hasShareIntent,
+    isReceiptInFlight,
     isSigningOut,
     processSharedImage,
     reportUnsupportedShare,
@@ -939,11 +1185,25 @@ export function StrugoApp({
       return;
     }
 
+    const isReceiptFlowBusy =
+      isReceiptInFlight() || deferredShareRef.current?.kind === 'image';
+
+    if (isReceiptFlowBusy) {
+      if (deferredShareRef.current?.kind === 'image') {
+        setReceiptShareNotice(INFLIGHT_RECEIPT_ERROR_WITH_QUEUE_NOTICE);
+      } else {
+        setReceiptShareNotice(shareErrorMessage);
+      }
+      return;
+    }
+
+    setReceiptShareNotice(null);
     setLastSavedManualExpense(null);
     reportUnsupportedShare(shareErrorMessage);
   }, [
     authStatus,
     discardDeferredShare,
+    isReceiptInFlight,
     isSigningOut,
     reportUnsupportedShare,
     resetReceiptFlow,
@@ -953,6 +1213,7 @@ export function StrugoApp({
 
   const handleSignInPress = useCallback(() => {
     setSignedOutShareNotice(null);
+    setSessionExpiredQueuedReceiptNotice(null);
     void signInWithGoogle();
   }, [signInWithGoogle]);
 
@@ -963,6 +1224,7 @@ export function StrugoApp({
     queuedManualOpenIntentRef.current = null;
     pendingStorageStateRef.current = { status: 'loading' };
     setSignedOutShareNotice(null);
+    setSessionExpiredQueuedReceiptNotice(null);
     manualExpenseOpenRef.current = false;
     setManualExpenseModal({ open: false });
     setPendingHydration(null);
@@ -1053,8 +1315,23 @@ export function StrugoApp({
 
   const handleDismissReceipt = useCallback(() => {
     queuedManualOpenIntentRef.current = null;
+    setReceiptShareNotice(null);
     resetReceiptFlow();
-  }, [resetReceiptFlow]);
+    receiptStateRef.current = { status: 'idle' };
+    flushDeferredShare();
+  }, [flushDeferredShare, resetReceiptFlow]);
+
+  const handleCancelDuplicate = useCallback(
+    (flowId: number) => {
+      const didCancel = cancelDuplicate(flowId);
+      if (didCancel) {
+        setReceiptShareNotice(null);
+        receiptStateRef.current = { status: 'idle' };
+        flushDeferredShare();
+      }
+    },
+    [cancelDuplicate, flushDeferredShare]
+  );
 
   const handleManualExpenseSaved = useCallback(
     (expense: ManualExpenseRecord) => {
@@ -1065,9 +1342,19 @@ export function StrugoApp({
       handlePendingSubmissionChange(null);
       setLastSavedManualExpense(expense);
 
-      const startedDeferredShare = flushDeferredShare();
-      if (!startedDeferredShare && openedFromFallback) {
+      if (openedFromFallback) {
         resetReceiptFlow();
+        receiptStateRef.current = { status: 'idle' };
+        flushDeferredShare();
+      } else if (receiptStateRef.current.status === 'idle') {
+        flushDeferredShare();
+      } else {
+        setDeferredShareNotice(null);
+        if (deferredShareRef.current?.kind === 'image') {
+          setReceiptShareNotice(
+            (prev) => prev ?? INFLIGHT_RECEIPT_QUEUED_NOTICE
+          );
+        }
       }
     },
     [
@@ -1084,9 +1371,19 @@ export function StrugoApp({
     manualExpenseOpenRef.current = false;
     setManualExpenseModal({ open: false });
 
-    const startedDeferredShare = flushDeferredShare();
-    if (!startedDeferredShare && openedFromFallback) {
+    if (openedFromFallback) {
       resetReceiptFlow();
+      receiptStateRef.current = { status: 'idle' };
+      flushDeferredShare();
+    } else if (receiptStateRef.current.status === 'idle') {
+      flushDeferredShare();
+    } else {
+      setDeferredShareNotice(null);
+      if (deferredShareRef.current?.kind === 'image') {
+        setReceiptShareNotice(
+          (prev) => prev ?? INFLIGHT_RECEIPT_QUEUED_NOTICE
+        );
+      }
     }
   }, [flushDeferredShare, manualExpenseModal, resetReceiptFlow]);
 
@@ -1096,6 +1393,15 @@ export function StrugoApp({
 
   const isManualExpenseOpen =
     authStatus === 'signed_in' && !isSigningOut && manualExpenseModal.open;
+
+  const loginBanner =
+    authBanner?.kind === 'session_expired' &&
+    sessionExpiredQueuedReceiptNotice !== null
+      ? {
+          kind: 'session_expired' as const,
+          message: sessionExpiredQueuedReceiptNotice,
+        }
+      : authBanner;
 
   return (
     <SafeAreaProvider initialMetrics={initialWindowMetrics ?? FALLBACK_METRICS}>
@@ -1134,9 +1440,7 @@ export function StrugoApp({
             isPendingStorageLoading={pendingStorageState.status === 'loading'}
             isSigningOut={isSigningOut}
             lastSavedManualExpense={lastSavedManualExpense}
-            onCancelDuplicate={(flowId) => {
-              cancelDuplicate(flowId);
-            }}
+            onCancelDuplicate={handleCancelDuplicate}
             onConfirmDuplicate={(flowId) => {
               void confirmDuplicate(flowId);
             }}
@@ -1154,6 +1458,7 @@ export function StrugoApp({
             onSignOut={handleSignOut}
             pendingManualExpense={pendingManualExpense}
             pendingStorageError={pendingStorageError}
+            queuedReceiptNotice={receiptShareNotice}
             receiptState={receiptState}
           />
         )
@@ -1162,7 +1467,7 @@ export function StrugoApp({
           authNotice={
             authBanner?.kind !== 'session_expired' ? signedOutShareNotice : null
           }
-          banner={authBanner}
+          banner={loginBanner}
           envResult={envResult}
           isRetryingClearStorage={isRetryingClearStorage}
           isSigningIn={isSigningIn}

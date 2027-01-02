@@ -164,12 +164,13 @@ describe('sessionStorage', () => {
     }
   });
 
-  it('handles SecureStore read failures by clearing storage and returning null', async () => {
-    const store = createMemoryStore();
+  it('preserves stored sessions when SecureStore reads fail and returns null', async () => {
+    const store = createMemoryStore(JSON.stringify(FAKE_SESSION));
     store.getItemAsync.mockRejectedValueOnce(new Error('Keystore error'));
 
     await expect(loadSession(store)).resolves.toBeNull();
-    expect(store.deleteItemAsync).toHaveBeenCalledWith(SESSION_STORAGE_KEY);
+    expect(store.deleteItemAsync).not.toHaveBeenCalled();
+    await expect(loadSession(store)).resolves.toEqual(FAKE_SESSION);
   });
 
   it('evaluates session expiry accurately across UTC, explicit offsets, and invalid timestamps', () => {

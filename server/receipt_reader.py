@@ -45,7 +45,9 @@ SUCCESS = rx(
     rf"(?: (?:diproses|{TX_WORD}|with card))?(?:[!. ]|{EMOJI})*")
 # Words that mean the receipt is not a completed expense.
 BLOCKED = rx(
-    r"\b(?:konfirmasi|masukkan pin|geser untuk bayar|lanjutkan pembayaran|bayar sekarang|pay now|payment required|"
+    # Skip single letters except the spaced OCR spelling of "dikembalikan".
+    r"\b(?=\w\w|d )"
+    r"(?:konfirmasi|masukkan pin|geser untuk bayar|lanjutkan pembayaran|bayar sekarang|pay now|payment required|"
     r"dp|uang muka|down payment|cicilan|angsuran|install?ment|"
     r"\w*pay[ .-]?later|kredivo|akulaku|indodana|home ?credit|kasbon|tenor|s?pinjam\w*|loan|dana tunai|"
     r"atome|ada[ .-]?kami|julo|kredit[ .-]?pintar|easy[ .-]?cash|dana[ .-]?cita|"

@@ -24,11 +24,13 @@ export const SESSION_EXPIRED_BANNER_MESSAGE =
 export const LOGOUT_CLEAR_STORAGE_WARNING_MESSAGE =
   'Sesi di HP ini belum berhasil dihapus. Ketuk Coba lagi agar akun tidak tetap masuk di perangkat ini.';
 export const DEFAULT_GOOGLE_SIGN_OUT_WAIT_TIMEOUT_MS = 5_000;
+export const AUTH_STORAGE_TIMEOUT_MS = DEFAULT_GOOGLE_SIGN_OUT_WAIT_TIMEOUT_MS;
 
 const MISSING_API_URL_MESSAGE =
   'Alamat server belum diatur. Lengkapi EXPO_PUBLIC_API_URL di berkas app/.env terlebih dahulu.';
-const SAVE_SESSION_ERROR_MESSAGE =
+export const SAVE_SESSION_ERROR_MESSAGE =
   'Gagal menyimpan sesi di penyimpanan aman perangkat. Coba masuk lagi.';
+const STORAGE_TIMEOUT_SYMBOL = Symbol('auth-storage-timeout');
 
 export type AuthStatus = 'hydrating' | 'signed_out' | 'signed_in';
 
@@ -116,6 +118,42 @@ async function waitForPromiseWithTimeout(
   }
 }
 
+async function waitForStorageWithTimeout<T>(
+  promise: Promise<T>,
+  fallback: T,
+  signal?: AbortSignal
+): Promise<T> {
+  if (signal?.aborted) {
+    void promise.catch(() => undefined);
+    return fallback;
+  }
+
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  let onAbort: (() => void) | null = null;
+
+  const timeout = new Promise<T>((resolve) => {
+    timeoutId = setTimeout(
+      () => resolve(fallback),
+      AUTH_STORAGE_TIMEOUT_MS
+    );
+    if (signal) {
+      onAbort = () => resolve(fallback);
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
 function resolveInitialState(
   initialSession: AuthSession | null | undefined,
   getNowMs: () => number
@@ -167,6 +205,7 @@ export function useAuthSession({
   const retryingClearStorageRef = useRef(false);
   const actionRevisionRef = useRef(0);
   const loginAbortControllerRef = useRef<AbortController | null>(null);
+  const hydrationAbortControllerRef = useRef<AbortController | null>(null);
   const storageQueueRef = useRef<Promise<void>>(Promise.resolve());
   const googleSignOutPromiseRef = useRef<Promise<void> | null>(null);
   const hasHydratedRef = useRef(initialSession !== undefined);
@@ -197,21 +236,34 @@ export function useAuthSession({
 
   const enqueueSaveStoredSession = useCallback(
     (nextSession: AuthSession): Promise<void> =>
-      enqueueStorageOp(() => saveStoredSession(nextSession)),
+      enqueueStorageOp(async () => {
+        const result = await waitForStorageWithTimeout<
+          void | typeof STORAGE_TIMEOUT_SYMBOL
+        >(saveStoredSession(nextSession), STORAGE_TIMEOUT_SYMBOL);
+        if (result === STORAGE_TIMEOUT_SYMBOL) {
+          throw new Error('Timed out saving auth session to storage');
+        }
+      }),
     [enqueueStorageOp, saveStoredSession]
   );
 
-  const safeClearStoredSession = useCallback(async (): Promise<boolean> => {
-    return enqueueStorageOp(async () => {
-      try {
-        const result = await clearStoredSession();
-        return result !== false;
-      } catch {
-        // Never block local sign-out or session cleanup if storage throws.
-        return false;
-      }
-    });
-  }, [clearStoredSession, enqueueStorageOp]);
+  const safeClearStoredSession = useCallback(
+    async (signal?: AbortSignal): Promise<boolean> =>
+      enqueueStorageOp(async () => {
+        let clearPromise: Promise<boolean>;
+        try {
+          clearPromise = Promise.resolve(clearStoredSession()).then(
+            (result) => result !== false,
+            () => false
+          );
+        } catch {
+          // Never block local sign-out or session cleanup if storage throws.
+          return false;
+        }
+        return waitForStorageWithTimeout(clearPromise, false, signal);
+      }),
+    [clearStoredSession, enqueueStorageOp]
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -219,6 +271,11 @@ export function useAuthSession({
       mountedRef.current = false;
       actionRevisionRef.current += 1;
       abortInFlightLogin();
+      const hydrationController = hydrationAbortControllerRef.current;
+      if (hydrationController) {
+        hydrationAbortControllerRef.current = null;
+        hydrationController.abort();
+      }
     };
   }, [abortInFlightLogin]);
 
@@ -261,45 +318,60 @@ export function useAuthSession({
     hasHydratedRef.current = true;
 
     const currentRevision = actionRevisionRef.current;
+    const hydrationController = new AbortController();
+    hydrationAbortControllerRef.current = hydrationController;
 
     const hydrate = async () => {
-      let stored: AuthSession | null = null;
       try {
-        stored = await loadStoredSession();
-      } catch {
-        stored = null;
-      }
+        let stored: AuthSession | null = null;
+        try {
+          stored = await waitForStorageWithTimeout(
+            loadStoredSession(),
+            null,
+            hydrationController.signal
+          );
+        } catch {
+          stored = null;
+        }
 
-      if (!mountedRef.current || actionRevisionRef.current !== currentRevision) {
-        return;
-      }
-
-      if (!stored) {
-        sessionRef.current = null;
-        setSession(null);
-        setStatus('signed_out');
-        return;
-      }
-
-      if (isSessionExpired(stored, getNowMs())) {
-        await safeClearStoredSession();
         if (
           !mountedRef.current ||
           actionRevisionRef.current !== currentRevision
         ) {
           return;
         }
-        sessionRef.current = null;
-        setSession(null);
-        setBanner(null);
-        setStatus('signed_out');
-        return;
-      }
 
-      sessionRef.current = stored;
-      setSession(stored);
-      setBanner(null);
-      setStatus('signed_in');
+        if (!stored) {
+          sessionRef.current = null;
+          setSession(null);
+          setStatus('signed_out');
+          return;
+        }
+
+        if (isSessionExpired(stored, getNowMs())) {
+          await safeClearStoredSession(hydrationController.signal);
+          if (
+            !mountedRef.current ||
+            actionRevisionRef.current !== currentRevision
+          ) {
+            return;
+          }
+          sessionRef.current = null;
+          setSession(null);
+          setBanner(null);
+          setStatus('signed_out');
+          return;
+        }
+
+        sessionRef.current = stored;
+        setSession(stored);
+        setBanner(null);
+        setStatus('signed_in');
+      } finally {
+        if (hydrationAbortControllerRef.current === hydrationController) {
+          hydrationAbortControllerRef.current = null;
+        }
+      }
     };
 
     void hydrate();

@@ -46,7 +46,7 @@ from expenses import (
     update_expense,
 )
 from feedback import FeedbackRequest, save_feedback
-from models import Expense, LoginSession, User
+from models import Budget, Expense, LoginSession, User
 
 app = FastAPI(title="Strugo", openapi_url="/openapi.json" if settings.api_docs else None)
 logger = logging.getLogger(__name__)
@@ -176,18 +176,19 @@ READ_PATH = "/v1/receipts/read"
 read_limit = ReadLimit()
 FEEDBACK_PATH = "/v1/feedback"
 feedback_limit = ReadLimit(per_minute=10)
+ACCOUNT_PATH = "/v1/account"
 
 
-def exclude_feedback_access(record):
+def exclude_private_access(record):
     # Uvicorn includes the client address in its access log.
     args = record.args
     if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
         path = unquote(args[2].partition("?")[0]).rstrip("/")
-        return not path.endswith(FEEDBACK_PATH)
+        return not path.endswith((FEEDBACK_PATH, ACCOUNT_PATH))
     return True
 
 
-logging.getLogger("uvicorn.access").addFilter(exclude_feedback_access)
+logging.getLogger("uvicorn.access").addFilter(exclude_private_access)
 
 
 @app.middleware("http")
@@ -246,6 +247,15 @@ def logout(
             LoginSession.user_id == user.id, LoginSession.token_hash == token_hash
         )
     )
+    db.commit()
+
+
+@app.delete(ACCOUNT_PATH, status_code=204)
+def delete_account(user: User = Depends(get_current_user), db: Session = db_session):
+    lock_expenses(db, user.id)
+    for model in (LoginSession, Expense, Budget):
+        db.execute(delete(model).where(model.user_id == user.id))
+    db.execute(delete(User).where(User.id == user.id))
     db.commit()
 
 

@@ -6,10 +6,11 @@ from uuid import UUID
 
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, StringConstraints
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from auth import check_session
 from models import Budget, Expense, User
 from receipt_reader import Receipt, read_receipt
 
@@ -88,6 +89,7 @@ def lock_expenses(db: Session, user_id: int):
         db.connection().exec_driver_sql("BEGIN IMMEDIATE")
     else:
         db.scalar(select(User.id).where(User.id == user_id).with_for_update())
+    check_session(db, user_id)
 
 
 def by_request_id(user_id: int, request_id: UUID):
@@ -132,6 +134,7 @@ def list_expenses(db: Session, user_id: int, first: date):
         .order_by(Expense.spent_on.desc(), Expense.created_at.desc(), Expense.id.desc())
     )
     result = {"expenses": [expense_data(row) for row in rows]}
+    check_session(db, user_id)
     # Do not hold a connection while a slow client reads a long list.
     db.close()
     return result
@@ -157,18 +160,25 @@ def monthly_summary(db: Session, user_id: int, month: str):
         select(latest_budget, func.coalesce(func.sum(Expense.amount), 0))
         .where(expenses_in_month(user_id, first))
     ).one()
+    check_session(db, user_id)
     return {
         "month": month, "budget": budget, "total": total,
         "remaining": budget - total if budget is not None else None,
     }
 
 
-def update_expense(db: Session, expense: Expense, changes: ExpenseChanges):
-    db.add(expense)
-    for field, value in changes.items():
-        setattr(expense, field, value)
+def update_expense(db: Session, user_id: int, expense_id: UUID, changes: ExpenseChanges):
+    expense = db.scalar(
+        update(Expense)
+        .where(Expense.user_id == user_id, Expense.id == expense_id)
+        .values(changes)
+        .returning(Expense)
+    )
+    if expense is None:
+        return None
+    result = expense_data(expense)
     db.commit()
-    return expense_data(expense)
+    return result
 
 
 def receipt_for_today(receipt: Receipt, today: date):

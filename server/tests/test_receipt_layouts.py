@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 import main
 from auth import create_session, get_or_create_user
-from receipt_reader import read_receipt
+from receipt_reader import BLOCKED, read_receipt
 
 EXAMPLES = {
     "bca_mobile": (32500, "WARUNG KOPI CEMARA", "2026-02-14", """BERHASIL
@@ -335,6 +335,28 @@ def test_unpaid_even_with_success(status):
             receipt = text + line
             assert preview(receipt).amount is None
             assert not read_receipt(receipt).is_clear
+
+
+def test_blocked_alternatives():
+    for status in [
+        "konfirmasi", "masukkan pin", "geser untuk bayar", "lanjutkan pembayaran", "bayar sekarang",
+        "pay now", "payment required", "dp", "uang muka", "down payment", "cicilan", "angsuran", "instalment",
+        "pay later", "1paylater", "kredivo", "akulaku", "indodana", "home credit", "kasbon", "tenor",
+        "pinjam", "spinjam", "loan", "dana tunai", "atome", "ada kami", "julo", "kredit pintar", "easy cash",
+        "dana cita", "pembatalan", "kembali dana", "koreksi kredit", "batas pembayaran", "payment deadline",
+        "nota sementara", "proforma", "isi ulang", "tambah saldo", "penambahan saldo", "tarik saldo",
+        "penarikan dana", "cash out", "withdrawal", "terima uang", "dana diterima", "saldo masuk",
+        "pemasukan", "incoming", "refund", "pengembalian", "reversal", "void", "retur", "top up", "isi saldo",
+        "dana sudah kembali", "dikembalikan", "D i k e m b a l i k a n", "kembali ke saldo",
+        "saldo berhasil ditambahkan", "tarik tunai", "setoran", "pencairan", "gaji", "uang masuk",
+        "diterima dari", "menerima uang", "gagal", "batal", "dibatalkan", "menunggu", "menanti", "pending",
+        "failed", "unsuccessful", "ditunda", "tertunda", "ditangguhkan", "dalam proses", "kedaluwarsa",
+        "expired", "cancelled", "cancel", "ditolak", "declined", "denied", "diproses", "unpaid", "belum",
+        "tidak", "not", "false", "time out", "perlu dibayar", "deferred", "masih berjalan", "rejected",
+        "silakan bayar", "harap bayar", "lakukan pembayaran", "selesaikan pembayaran", "ulangi pembayaran",
+        "bayar sebelum", "jika pembayaran berhasil",
+    ]:
+        assert BLOCKED.fullmatch(status), status
 
 
 def test_kembali_without_a_refund():
@@ -665,6 +687,8 @@ def test_shop_below_toko_label_keeps_amount():
     "Kirim Uang\nBerhasil\nMerchant: BCA", "Kirim Uang\nBerhasil\nMerchant\nMixue\nKe: Rani",
     "Kirim Uang\nBerhasil\nMerchant\nUnknown", "Berhasil\nMerchant\nBI-FAST",
     "Kirim Uang\nBerhasil\nMerchant\nRef\nMixue\nABC",
+    "Kirim Uang\nBerhasil\nMerchant\nMixue\nUang kopi",
+    "Kirim Uang\nBerhasil\nMerchant\nRani\nKe: Rani",
 ])
 def test_transfer_needs_a_clear_shop_to_keep_amount(heading):
     assert preview(f"{heading}\nTotal Rp25.000").amount is None

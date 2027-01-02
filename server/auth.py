@@ -10,7 +10,8 @@ from google.auth import jwt
 from google.auth.exceptions import GoogleAuthError, TransportError
 from google.oauth2 import id_token
 from sqlalchemy import delete, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -54,18 +55,16 @@ async def verify_google_token(token: str) -> str:
     return sub
 
 
-def get_or_create_user(db: Session, sub: str) -> User:
+def get_or_create_user(db: Session, sub: str, *, lock=False) -> User:
     query = select(User).where(User.google_sub == sub)
-    user = db.scalar(query)
-    if user is None:
-        user = User(google_sub=sub)
-        db.add(user)
-        try:
-            db.flush()
-        except IntegrityError:
-            # Another login may have created this user at the same time.
-            db.rollback()
-            user = db.scalars(query).one()
+    if lock:
+        query = query.with_for_update()
+    # A competing login may create the row and then lose it to a deletion.
+    while (user := db.scalar(query)) is None:
+        insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else postgres_insert
+        db.execute(insert(User).values(google_sub=sub).on_conflict_do_nothing(
+            index_elements=[User.google_sub],
+        ))
     return user
 
 
@@ -74,6 +73,11 @@ def hash_token(token: str) -> str:
 
 
 def create_session(db: Session, user: User):
+    # Resolve the subject again under the write lock. In PostgreSQL always
+    # lock the user before touching sessions, just like account deletion.
+    sqlite = db.get_bind().dialect.name == "sqlite"
+    if not sqlite:
+        user = get_or_create_user(db, user.google_sub, lock=True)
     token = secrets.token_urlsafe(32)
     now = utc_now()
     expired_ids = (
@@ -88,6 +92,9 @@ def create_session(db: Session, user: User):
         .where(LoginSession.id.in_(expired_ids))
         .execution_options(synchronize_session=False)
     )
+    if sqlite:
+        # The cleanup DELETE holds SQLite's write lock even if no rows expired.
+        user = get_or_create_user(db, user.google_sub)
     expires_at = now + timedelta(days=30)
     db.add(
         LoginSession(user_id=user.id, token_hash=hash_token(token), expires_at=expires_at)
@@ -121,4 +128,16 @@ def get_current_user(
     db.close()
     if user is None:
         raise HTTPException(401, headers={"WWW-Authenticate": "Bearer"})
+    # The request-scoped Session keeps its info when close() returns the connection.
+    db.info["token_hash"] = token_hash
     return user
+
+
+def check_session(db: Session, user_id: int):
+    # SQLite may already have reassigned this id, even to the same Google subject.
+    active = db.scalar(select(LoginSession.user_id).where(
+        LoginSession.token_hash == db.info["token_hash"],
+        LoginSession.expires_at > utc_now(),
+    ))
+    if active != user_id:
+        raise HTTPException(401, headers={"WWW-Authenticate": "Bearer"})

@@ -102,7 +102,7 @@ For Google setup and test commands, see the [server guide](server/README.md) and
 | Component | Tools |
 | --- | --- |
 | [Android app](app/) | React Native, Expo, TypeScript and ML Kit for on-device text recognition |
-| [Server](server/) | Python, FastAPI, SQLAlchemy and SQLite |
+| [Server](server/) | Python, FastAPI, SQLAlchemy, SQLite (default) or PostgreSQL |
 
 The [API guide](docs/api.md) (in Indonesian) describes the data the app and server exchange.
 

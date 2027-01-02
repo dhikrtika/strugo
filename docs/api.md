@@ -88,6 +88,18 @@ Untuk alamat yang butuh login, jika header tidak ada atau token salah atau kedal
 
 Kiriman tanpa isi, hanya alamat di atas dan header `Authorization`. Balasan 204, tanpa isi. Hanya sesi di HP ini yang berakhir. App selalu menghapus token dari HP, juga saat balasannya 401 atau tidak ada internet.
 
+## Hapus akun
+
+### `DELETE /v1/account`
+
+Kirim hanya header `Authorization`, tanpa isi dan tanpa ID pengguna. Server menghapus akun pemilik token, semua sesi di semua HP, pengeluaran dan budget sekaligus untuk selamanya. Masukan tetap ada karena tidak terhubung ke akun. Jika pengguna login lagi dengan akun Google yang sama, ia mendapat akun Strugo baru yang kosong.
+
+- Balasan 204 tanpa isi berarti akun baru saja dihapus. App menghapus token dari HP.
+- Balasan 401 `invalid_session` pada percobaan pertama hanya berarti sesi sudah tidak valid. App tidak bisa menyimpulkan bahwa akun sudah dihapus.
+- Jika app tidak menerima balasan 204 atau 401, hasilnya belum pasti. Ini termasuk saat koneksi putus atau app menerima balasan 500, 502 atau 504. Kirim ulang `DELETE /v1/account` dengan token yang sama. Jangan periksa dengan `GET` karena permintaan pertama mungkin masih berjalan.
+- Selama belum ada balasan 204 atau 401, simpan token dan jangan logout dengan token itu. Simpan juga status “Penghapusan akun belum bisa dipastikan” dan tampilkan lagi saat app dibuka kembali. Jangan tampilkan “belum dihapus”.
+- Jika percobaan ulang dibalas 401 `invalid_session`, periksa apakah app belum pernah logout dengan token itu dan apakah `expires_at` yang disimpan app masih minimal 1 hari lagi. Batas 1 hari ini untuk berjaga-jaga jika jam HP keliru. Jika kedua syarat terpenuhi, anggap akun sudah dihapus dan hapus token. Jika salah satu syarat tidak terpenuhi, hapus token, beri tahu bahwa hasilnya belum pasti, lalu minta pengguna login lagi. Jika datanya masih ada, akun belum dihapus dan bisa dihapus lagi.
+
 ## Kirim masukan
 
 ### `POST /v1/feedback`

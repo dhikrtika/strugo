@@ -259,6 +259,170 @@ describe('receiptCache service', () => {
   });
 
   describe('deleteCachedReceiptImage', () => {
+    it('returns true when an injected deleteFile succeeds', async () => {
+      const storage: ReceiptCacheStorage = {
+        getCacheDirectoryUri: () => APP_CACHE_URI,
+        deleteFile: () => true,
+      };
+
+      await expect(
+        deleteCachedReceiptImage(
+          'file:///data/user/0/com.strugo.app/cache/IMG_success.jpg',
+          storage
+        )
+      ).resolves.toBe(true);
+    });
+
+    it('returns false when an injected deleteFile throws', async () => {
+      const storage: ReceiptCacheStorage = {
+        getCacheDirectoryUri: () => APP_CACHE_URI,
+        deleteFile: () => {
+          throw new Error('delete failed');
+        },
+      };
+
+      await expect(
+        deleteCachedReceiptImage(
+          'file:///data/user/0/com.strugo.app/cache/IMG_locked.jpg',
+          storage
+        )
+      ).resolves.toBe(false);
+    });
+
+    it('returns false when an injected deleteFile reports failure', async () => {
+      const storage: ReceiptCacheStorage = {
+        getCacheDirectoryUri: () => APP_CACHE_URI,
+        deleteFile: () => false,
+      };
+
+      await expect(
+        deleteCachedReceiptImage(
+          'file:///data/user/0/com.strugo.app/cache/IMG_failed.jpg',
+          storage
+        )
+      ).resolves.toBe(false);
+    });
+
+    it('treats an already-missing injected file as successfully cleaned', async () => {
+      const storage: ReceiptCacheStorage = {
+        getCacheDirectoryUri: () => APP_CACHE_URI,
+        deleteFile: () => true,
+      };
+
+      await expect(
+        deleteCachedReceiptImage(
+          'file:///data/user/0/com.strugo.app/cache/IMG_missing.jpg',
+          storage
+        )
+      ).resolves.toBe(true);
+    });
+
+    it('returns false when Expo File.delete throws for an existing cache file', async () => {
+      class MockLockedFile {
+        readonly uri: string;
+        readonly exists = true;
+
+        constructor(uri: string) {
+          this.uri = uri;
+        }
+
+        delete(): void {
+          throw new Error('locked file');
+        }
+      }
+
+      jest.resetModules();
+      jest.doMock('expo-file-system', () => ({
+        Paths: { cache: { uri: APP_CACHE_URI } },
+        File: MockLockedFile,
+      }));
+
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const freshModule = require('./receiptCache') as typeof import('./receiptCache');
+        const lockedUri =
+          'file:///data/user/0/com.strugo.app/cache/IMG_locked.jpg';
+
+        expect(freshModule).not.toHaveProperty(
+          'createExpoReceiptCacheStorage'
+        );
+        await expect(
+          freshModule.deleteCachedReceiptImage(lockedUri)
+        ).resolves.toBe(false);
+      } finally {
+        jest.dontMock('expo-file-system');
+        jest.resetModules();
+      }
+    });
+
+    it('returns true for already-missing Expo cache files', async () => {
+      class MockMissingFile {
+        readonly uri: string;
+        readonly exists = false;
+
+        constructor(uri: string) {
+          this.uri = uri;
+        }
+
+        delete(): void {}
+      }
+
+      jest.resetModules();
+      jest.doMock('expo-file-system', () => ({
+        Paths: { cache: { uri: APP_CACHE_URI } },
+        File: MockMissingFile,
+      }));
+
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const freshModule = require('./receiptCache') as typeof import('./receiptCache');
+
+        await expect(
+          freshModule.deleteCachedReceiptImage(
+            'file:///data/user/0/com.strugo.app/cache/IMG_missing.jpg'
+          )
+        ).resolves.toBe(true);
+      } finally {
+        jest.dontMock('expo-file-system');
+        jest.resetModules();
+      }
+    });
+
+    it('returns false when Expo File.delete rejects for an existing cache file', async () => {
+      class MockAsyncFailureFile {
+        readonly uri: string;
+        readonly exists = true;
+
+        constructor(uri: string) {
+          this.uri = uri;
+        }
+
+        delete(): Promise<void> {
+          return Promise.reject(new Error('async delete failed'));
+        }
+      }
+
+      jest.resetModules();
+      jest.doMock('expo-file-system', () => ({
+        Paths: { cache: { uri: APP_CACHE_URI } },
+        File: MockAsyncFailureFile,
+      }));
+
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const freshModule = require('./receiptCache') as typeof import('./receiptCache');
+        const failedUri =
+          'file:///data/user/0/com.strugo.app/cache/IMG_async_failure.jpg';
+
+        await expect(
+          freshModule.deleteCachedReceiptImage(failedUri)
+        ).resolves.toBe(false);
+      } finally {
+        jest.dontMock('expo-file-system');
+        jest.resetModules();
+      }
+    });
+
     it('deletes an app-owned cached file and returns true', async () => {
       const deleteFile = jest.fn();
       const storage: ReceiptCacheStorage = {
@@ -755,6 +919,35 @@ describe('receiptCache service', () => {
   });
 
   describe('cleanupOrphanedQueuedReceiptImages', () => {
+    it('continues after delete throws or returns false and counts only successful deletions', async () => {
+      const failedUri =
+        'file:///data/user/0/com.strugo.app/cache/strugo-queued-failed.jpg';
+      const falseUri =
+        'file:///data/user/0/com.strugo.app/cache/strugo-queued-false.png';
+      const deletedUri =
+        'file:///data/user/0/com.strugo.app/cache/strugo-queued-deleted.jpg';
+      const attemptedUris: string[] = [];
+      const storage: ReceiptCacheStorage = {
+        getCacheDirectoryUri: () => APP_CACHE_URI,
+        deleteFile: (uri) => {
+          attemptedUris.push(uri);
+          if (uri === failedUri) {
+            throw new Error('locked');
+          }
+          if (uri === falseUri) {
+            return false;
+          }
+          return true;
+        },
+        listCacheFileUris: () => [failedUri, falseUri, deletedUri],
+      };
+
+      await expect(
+        cleanupOrphanedQueuedReceiptImages(storage)
+      ).resolves.toBe(1);
+      expect(attemptedUris).toEqual([failedUri, falseUri, deletedUri]);
+    });
+
     it('deletes only app-owned cache files starting with strugo-queued- and ignores other files or external paths', async () => {
       const deleteFile = jest.fn();
       const storage: ReceiptCacheStorage = {

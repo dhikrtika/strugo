@@ -117,7 +117,6 @@ export async function loadSession(
   try {
     raw = await store.getItemAsync(SESSION_STORAGE_KEY);
   } catch {
-    await clearSession(store);
     return null;
   }
 

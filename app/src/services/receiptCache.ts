@@ -2,7 +2,9 @@ import { createRequestId } from '../utils/uuid';
 
 export interface ReceiptCacheStorage {
   readonly getCacheDirectoryUri: () => string | null;
-  readonly deleteFile: (fileUri: string) => Promise<void> | void;
+  readonly deleteFile: (
+    fileUri: string
+  ) => Promise<boolean | void> | boolean | void;
   readonly moveFile?: (
     sourceUri: string,
     destinationUri: string
@@ -226,7 +228,7 @@ function resolveExistingExpoFile(
   return candidateFile.exists ? candidateFile : null;
 }
 
-function createExpoFileSystemStorage(): ReceiptCacheStorage {
+function createExpoReceiptCacheStorage(): ReceiptCacheStorage {
   return {
     getCacheDirectoryUri: () => {
       try {
@@ -241,24 +243,27 @@ function createExpoFileSystemStorage(): ReceiptCacheStorage {
         return null;
       }
     },
-    deleteFile: (fileUri: string) => {
+    deleteFile: async (fileUri: string): Promise<boolean> => {
       try {
         if (!normalizeLocalFileUriPath(fileUri)) {
-          return;
+          return false;
         }
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const fsModule = require('expo-file-system') as {
           File?: new (uri: string) => ExpoFileInstance;
         };
         if (!fsModule.File) {
-          return;
+          return false;
         }
         const existingFile = resolveExistingExpoFile(fsModule.File, fileUri);
-        if (existingFile) {
-          void existingFile.delete();
+        if (!existingFile) {
+          return true;
         }
+        await existingFile.delete();
+        return true;
       } catch {
         // Silently ignore filesystem errors and never log receipt file paths.
+        return false;
       }
     },
     moveFile: async (sourceUri: string, destinationUri: string) => {
@@ -353,7 +358,7 @@ function createExpoFileSystemStorage(): ReceiptCacheStorage {
   };
 }
 
-const defaultReceiptCacheStorage = createExpoFileSystemStorage();
+const defaultReceiptCacheStorage = createExpoReceiptCacheStorage();
 
 function extractSafeExtension(uri: string): string {
   const lastSegment = uri.trim().split('/').pop() ?? '';
@@ -418,8 +423,8 @@ export async function deleteCachedReceiptImage(
   }
 
   try {
-    await storage.deleteFile(imageUri.trim());
-    return true;
+    const deleted = await storage.deleteFile(imageUri.trim());
+    return deleted !== false;
   } catch {
     return false;
   }

@@ -8,6 +8,7 @@ import {
   type ImageTextExtractor,
 } from '../services/ocr';
 import {
+  areSameLocalFileUri,
   deleteCachedReceiptImage,
   type CachedReceiptCleanup,
 } from '../services/receiptCache';
@@ -91,9 +92,11 @@ export interface UseReceiptShareFlowOptions {
 
 export interface ReceiptShareFlowController {
   readonly state: ReceiptFlowState;
+  readonly isInFlight: () => boolean;
+  readonly getActiveImageUri: () => string | null;
   readonly processSharedImage: (imageUri: string) => Promise<void>;
   readonly confirmDuplicate: (expectedFlowId?: number) => Promise<void>;
-  readonly cancelDuplicate: (expectedFlowId?: number) => void;
+  readonly cancelDuplicate: (expectedFlowId?: number) => boolean;
   readonly retry: (expectedFlowId?: number) => Promise<void>;
   readonly reportUnsupportedShare: (message?: string) => void;
   readonly reset: () => void;
@@ -166,6 +169,17 @@ export function useReceiptShareFlow({
   const discardPendingSubmission = useCallback(() => {
     pendingSubmissionRef.current = null;
   }, []);
+
+  const isInFlight = useCallback(() => {
+    const activeStatus = currentStateRef.current.status;
+    return (
+      activeStatus === 'reading_ocr' ||
+      activeStatus === 'submitting' ||
+      isSubmittingRef.current
+    );
+  }, []);
+
+  const getActiveImageUri = useCallback(() => activeImageUriRef.current, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -387,12 +401,21 @@ export function useReceiptShareFlow({
   const processSharedImage = useCallback(
     async (imageUri: string) => {
       const trimmedUri = imageUri.trim();
-      const activeStatus = currentStateRef.current.status;
-      if (
-        trimmedUri.length > 0 &&
-        inFlightImageUriRef.current === trimmedUri &&
-        (activeStatus === 'reading_ocr' || activeStatus === 'submitting')
-      ) {
+      if (isInFlight()) {
+        const currentInFlightUri = inFlightImageUriRef.current;
+        const currentActiveUri = activeImageUriRef.current;
+        const matchesInFlight =
+          currentInFlightUri !== null &&
+          (trimmedUri === currentInFlightUri ||
+            areSameLocalFileUri(trimmedUri, currentInFlightUri));
+        const matchesActive =
+          currentActiveUri !== null &&
+          (trimmedUri === currentActiveUri ||
+            areSameLocalFileUri(trimmedUri, currentActiveUri));
+
+        if (trimmedUri.length > 0 && !matchesInFlight && !matchesActive) {
+          void cleanupCachedImageRef.current(trimmedUri);
+        }
         return;
       }
 
@@ -526,6 +549,7 @@ export function useReceiptShareFlow({
       discardPendingSubmission,
       extractText,
       getTodayLocalDate,
+      isInFlight,
       normalizedAuthToken,
       onOpenManualInput,
       sendPayload,
@@ -595,22 +619,27 @@ export function useReceiptShareFlow({
   ]);
 
   const cancelDuplicate = useCallback(
-    (expectedFlowId?: number) => {
+    (expectedFlowId?: number): boolean => {
       const activeFlowId = flowIdRef.current;
       if (
         currentStateRef.current.status !== 'duplicate' ||
         (expectedFlowId !== undefined && expectedFlowId !== activeFlowId)
       ) {
-        return;
+        return false;
       }
 
       reset();
+      return true;
     },
     [reset]
   );
 
   const reportUnsupportedShare = useCallback(
     (message?: string) => {
+      if (isInFlight()) {
+        return;
+      }
+
       const flowId = flowIdRef.current + 1;
       flowIdRef.current = flowId;
       isSubmittingRef.current = false;
@@ -631,11 +660,14 @@ export function useReceiptShareFlow({
       cleanupActiveImage,
       commitState,
       discardPendingSubmission,
+      isInFlight,
     ]
   );
 
   return {
     state,
+    isInFlight,
+    getActiveImageUri,
     processSharedImage,
     confirmDuplicate,
     cancelDuplicate,

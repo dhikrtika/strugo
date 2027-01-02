@@ -29,6 +29,7 @@ export interface ReceiptShareViewProps {
   readonly state: ActiveReceiptFlowState;
   readonly isSubmitting?: boolean;
   readonly manualInputDisabled?: boolean;
+  readonly queuedReceiptNotice?: string | null;
   readonly onConfirmDuplicate: (flowId: number) => void;
   readonly onCancelDuplicate: (flowId: number) => void;
   readonly onRetry: (flowId: number) => void;
@@ -37,6 +38,27 @@ export interface ReceiptShareViewProps {
     reason: ManualFallbackReason,
     message?: string
   ) => boolean;
+}
+
+function QueuedReceiptBanner({
+  message,
+  isLastChild = false,
+}: {
+  readonly message: string;
+  readonly isLastChild?: boolean;
+}) {
+  return (
+    <View
+      accessibilityRole="alert"
+      style={[
+        styles.bannerInfo,
+        isLastChild ? styles.queuedNoticeBannerLast : undefined,
+      ]}
+      testID="receipt-queued-share-notice"
+    >
+      <Text style={styles.bannerInfoText}>{message}</Text>
+    </View>
+  );
 }
 
 function ActionButton({
@@ -148,6 +170,7 @@ export function ReceiptShareView({
   state,
   isSubmitting = false,
   manualInputDisabled = false,
+  queuedReceiptNotice = null,
   onConfirmDuplicate,
   onCancelDuplicate,
   onRetry,
@@ -179,6 +202,9 @@ export function ReceiptShareView({
           <Text style={styles.description}>
             Gambar struk tetap di HP kamu.
           </Text>
+          {queuedReceiptNotice ? (
+            <QueuedReceiptBanner isLastChild message={queuedReceiptNotice} />
+          ) : null}
         </View>
       );
 
@@ -194,6 +220,9 @@ export function ReceiptShareView({
           <Text style={styles.description}>
             Gambar struk tetap di HP kamu. Hanya teksnya yang dikirim ke server.
           </Text>
+          {queuedReceiptNotice ? (
+            <QueuedReceiptBanner isLastChild message={queuedReceiptNotice} />
+          ) : null}
         </View>
       );
 
@@ -240,6 +269,10 @@ export function ReceiptShareView({
             </View>
           </View>
 
+          {queuedReceiptNotice ? (
+            <QueuedReceiptBanner message={queuedReceiptNotice} />
+          ) : null}
+
           <ActionButton
             disabled={buttonsDisabled}
             label="Selesai"
@@ -270,6 +303,10 @@ export function ReceiptShareView({
             amountTestId="duplicate-amount"
             dateTestId="duplicate-date"
           />
+
+          {queuedReceiptNotice ? (
+            <QueuedReceiptBanner message={queuedReceiptNotice} />
+          ) : null}
 
           <View style={styles.buttonRow}>
             <ActionButton
@@ -310,6 +347,10 @@ export function ReceiptShareView({
             Teks struk tidak disimpan. Lanjutkan pencatatan lewat form input
             manual.
           </Text>
+
+          {queuedReceiptNotice ? (
+            <QueuedReceiptBanner message={queuedReceiptNotice} />
+          ) : null}
 
           <View style={styles.buttonStack}>
             {onManualInputPress ? (
@@ -360,6 +401,10 @@ export function ReceiptShareView({
 
           <Text style={styles.title}>Masuk ke Strugo terlebih dahulu</Text>
 
+          {queuedReceiptNotice ? (
+            <QueuedReceiptBanner message={queuedReceiptNotice} />
+          ) : null}
+
           <ActionButton
             disabled={buttonsDisabled}
             label="Tutup"
@@ -399,6 +444,10 @@ export function ReceiptShareView({
           <Text style={styles.title} testID="receipt-error-title">
             {errorTitle}
           </Text>
+
+          {queuedReceiptNotice ? (
+            <QueuedReceiptBanner message={queuedReceiptNotice} />
+          ) : null}
 
           <View style={styles.buttonRow}>
             <ActionButton
@@ -499,6 +548,9 @@ const styles = StyleSheet.create({
   bannerInfoText: {
     ...typography.body,
     color: colors.infoText,
+  },
+  queuedNoticeBannerLast: {
+    marginBottom: 0,
   },
   bannerDanger: {
     borderRadius: radii.sm,

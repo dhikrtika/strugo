@@ -17,6 +17,10 @@ import {
   type ExpenseRecord,
   type SubmitReceiptPayload,
 } from '../services/strukApi';
+import {
+  validateSharedImageFile,
+  type SharedImageValidationResult,
+} from '../services/shareIntent';
 import { formatLocalDate } from '../utils/date';
 import { createRequestId as defaultCreateRequestId } from '../utils/uuid';
 
@@ -81,6 +85,9 @@ export interface UseReceiptShareFlowOptions {
   readonly authToken: string | null;
   readonly extractText?: ImageTextExtractor;
   readonly submitReceipt?: typeof submitReceiptText;
+  readonly validateImageFile?: (
+    imageUri: string
+  ) => Promise<SharedImageValidationResult>;
   readonly cleanupCachedImage?: CachedReceiptCleanup;
   readonly createRequestId?: () => string;
   readonly getTodayLocalDate?: () => string;
@@ -111,12 +118,17 @@ const DEFAULT_OCR_FAILED_MESSAGE =
   'Gagal membaca teks dari gambar struk di HP. Isi pengeluaran secara manual, ya.';
 const DEFAULT_UNSUPPORTED_SHARE_MESSAGE =
   'Hanya gambar struk yang dapat dibagikan ke Strugo.';
+const OVERSIZED_SHARED_IMAGE_MESSAGE =
+  'Ukuran gambar terlalu besar. Pilih gambar struk di bawah 20 MB.';
+const INVALID_SHARED_IMAGE_MESSAGE =
+  'File yang dibagikan bukan gambar struk yang valid.';
 
 export function useReceiptShareFlow({
   apiUrl,
   authToken,
   extractText = extractTextFromImage,
   submitReceipt = submitReceiptText,
+  validateImageFile = validateSharedImageFile,
   cleanupCachedImage = deleteCachedReceiptImage,
   createRequestId = defaultCreateRequestId,
   getTodayLocalDate = formatLocalDate,
@@ -436,6 +448,35 @@ export function useReceiptShareFlow({
       inFlightImageUriRef.current = trimmedUri || null;
       commitState({ status: 'reading_ocr', flowId });
 
+      if (trimmedUri) {
+        let validation: SharedImageValidationResult;
+        try {
+          validation = await validateImageFile(trimmedUri);
+        } catch {
+          validation = { valid: false, reason: 'unavailable' };
+        }
+
+        if (!mountedRef.current || flowId !== flowIdRef.current) {
+          return;
+        }
+
+        if (!validation.valid) {
+          inFlightImageUriRef.current = null;
+          cleanupActiveImage();
+          commitState({
+            status: 'error',
+            flowId,
+            kind: 'unsupported_share',
+            message:
+              validation.reason === 'oversized'
+                ? OVERSIZED_SHARED_IMAGE_MESSAGE
+                : INVALID_SHARED_IMAGE_MESSAGE,
+            canRetry: false,
+          });
+          return;
+        }
+      }
+
       let extractedText: string;
       try {
         const rawText = await extractText(trimmedUri);
@@ -529,6 +570,7 @@ export function useReceiptShareFlow({
       normalizedAuthToken,
       onOpenManualInput,
       sendPayload,
+      validateImageFile,
     ]
   );
 

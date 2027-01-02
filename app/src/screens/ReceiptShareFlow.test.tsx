@@ -10,6 +10,7 @@ import { type ShareIntent } from 'expo-share-intent';
 
 import { StrugoApp } from '../../App';
 import { useReceiptShareFlow } from '../hooks/useReceiptShareFlow';
+import { MAX_SHARED_IMAGE_BYTES } from '../services/shareIntent';
 import {
   submitReceiptText,
   type ExpenseRecord,
@@ -42,6 +43,56 @@ let mockShareState: MockShareIntentHookValue = {
 jest.mock('expo-share-intent', () => ({
   useShareIntent: () => mockShareState,
 }));
+
+interface MockSharedFileDescriptor {
+  readonly exists: boolean;
+  readonly size: number;
+  readonly header?: Uint8Array;
+  readonly readError?: Error;
+}
+
+const mockDefaultValidJpegFile: MockSharedFileDescriptor = {
+  exists: true,
+  size: 84000,
+  header: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+};
+
+let mockSharedFileByUri: Record<string, MockSharedFileDescriptor> = {};
+
+jest.mock('expo-file-system', () => {
+  class MockFile {
+    readonly uri: string;
+    readonly exists: boolean;
+    readonly size: number;
+    private readonly descriptor: MockSharedFileDescriptor;
+
+    constructor(uri: string) {
+      this.uri = uri;
+      this.descriptor = mockSharedFileByUri[uri] ?? mockDefaultValidJpegFile;
+      this.exists = this.descriptor.exists;
+      this.size = this.descriptor.size;
+    }
+
+    open() {
+      const descriptor = this.descriptor;
+      return {
+        offset: 0,
+        readBytes: async (length: number) => {
+          if (descriptor.readError) {
+            throw descriptor.readError;
+          }
+          return (descriptor.header ?? new Uint8Array()).slice(0, length);
+        },
+        close: () => {},
+      };
+    }
+  }
+
+  return {
+    File: MockFile,
+    FileMode: { ReadOnly: 'r' },
+  };
+});
 
 jest.mock('expo-crypto', () => {
   const actual =
@@ -126,6 +177,7 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
 
   beforeEach(() => {
     process.env.EXPO_PUBLIC_API_URL = 'http://10.0.2.2:8000';
+    mockSharedFileByUri = {};
     mockShareState = {
       isReady: true,
       hasShareIntent: true,
@@ -1289,5 +1341,365 @@ describe('Receipt Share -> OCR -> Submit flow', () => {
       /Hanya gambar struk/i
     );
     expect(cleanupNonImage).toHaveBeenCalledWith(cachedPdfUri);
+  });
+
+  it('rejects oversized and spoofed shared files before OCR or server submission', async () => {
+    const extractTextMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
+    const submitReceiptMock = jest.fn();
+    const cleanupMock = jest.fn().mockResolvedValue(true);
+
+    const oversizedHook = await renderHook(() =>
+      useReceiptShareFlow({
+        apiUrl: 'http://10.0.2.2:8000',
+        authToken: FAKE_TOKEN_A,
+        extractText: extractTextMock,
+        submitReceipt: submitReceiptMock,
+        cleanupCachedImage: cleanupMock,
+        validateImageFile: async () => ({
+          valid: false,
+          reason: 'oversized',
+        }),
+      })
+    );
+
+    await act(async () => {
+      await oversizedHook.result.current.processSharedImage(FAKE_IMAGE_URI);
+    });
+
+    expect(oversizedHook.result.current.state.status).toBe('error');
+    if (oversizedHook.result.current.state.status === 'error') {
+      expect(oversizedHook.result.current.state.kind).toBe(
+        'unsupported_share'
+      );
+      expect(oversizedHook.result.current.state.message).toBe(
+        'Ukuran gambar terlalu besar. Pilih gambar struk di bawah 20 MB.'
+      );
+      expect(oversizedHook.result.current.state.canRetry).toBe(false);
+    }
+    expect(cleanupMock).toHaveBeenCalledWith(FAKE_IMAGE_URI);
+    expect(extractTextMock).not.toHaveBeenCalled();
+    expect(submitReceiptMock).not.toHaveBeenCalled();
+    await oversizedHook.unmount();
+
+    const spoofedExtractMock = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
+    const spoofedSubmitMock = jest.fn();
+    const spoofedCleanupMock = jest.fn().mockResolvedValue(true);
+    const spoofedHook = await renderHook(() =>
+      useReceiptShareFlow({
+        apiUrl: 'http://10.0.2.2:8000',
+        authToken: FAKE_TOKEN_A,
+        extractText: spoofedExtractMock,
+        submitReceipt: spoofedSubmitMock,
+        cleanupCachedImage: spoofedCleanupMock,
+        validateImageFile: async () => ({
+          valid: false,
+          reason: 'not_image',
+        }),
+      })
+    );
+
+    await act(async () => {
+      await spoofedHook.result.current.processSharedImage(FAKE_IMAGE_URI_2);
+    });
+
+    expect(spoofedHook.result.current.state.status).toBe('error');
+    if (spoofedHook.result.current.state.status === 'error') {
+      expect(spoofedHook.result.current.state.kind).toBe(
+        'unsupported_share'
+      );
+      expect(spoofedHook.result.current.state.message).toBe(
+        'File yang dibagikan bukan gambar struk yang valid.'
+      );
+      expect(spoofedHook.result.current.state.canRetry).toBe(false);
+    }
+    expect(spoofedCleanupMock).toHaveBeenCalledWith(FAKE_IMAGE_URI_2);
+    expect(spoofedExtractMock).not.toHaveBeenCalled();
+    expect(spoofedSubmitMock).not.toHaveBeenCalled();
+  });
+
+  it('ignores stale validateImageFile resolution after reset, logout, or unmount without calling extractText', async () => {
+    // Part A: reset() while validateImageFile is pending.
+    let resolveResetValidation:
+      | ((result: { readonly valid: true } | { readonly valid: false; readonly reason: 'not_image' }) => void)
+      | null = null;
+    const extractAfterReset = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
+    const cleanupAfterReset = jest.fn().mockResolvedValue(true);
+
+    const resetHook = await renderHook(() =>
+      useReceiptShareFlow({
+        apiUrl: 'http://10.0.2.2:8000',
+        authToken: FAKE_TOKEN_A,
+        extractText: extractAfterReset,
+        cleanupCachedImage: cleanupAfterReset,
+        validateImageFile: () =>
+          new Promise((resolve) => {
+            resolveResetValidation = resolve;
+          }),
+      })
+    );
+
+    let resetFlowPromise: Promise<void> | undefined;
+    await act(async () => {
+      resetFlowPromise =
+        resetHook.result.current.processSharedImage(FAKE_IMAGE_URI);
+      await Promise.resolve();
+    });
+
+    expect(resetHook.result.current.state.status).toBe('reading_ocr');
+
+    await act(async () => {
+      resetHook.result.current.reset();
+    });
+
+    expect(resetHook.result.current.state.status).toBe('idle');
+    expect(cleanupAfterReset).toHaveBeenCalledWith(FAKE_IMAGE_URI);
+
+    await act(async () => {
+      resolveResetValidation?.({ valid: false, reason: 'not_image' });
+      await resetFlowPromise;
+    });
+
+    expect(resetHook.result.current.state.status).toBe('idle');
+    expect(extractAfterReset).not.toHaveBeenCalled();
+    await resetHook.unmount();
+
+    // Part B: logout (authToken -> null) while validateImageFile is pending.
+    let resolveLogoutValidation:
+      | ((result: { readonly valid: true }) => void)
+      | null = null;
+    const extractAfterLogout = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
+    const cleanupAfterLogout = jest.fn().mockResolvedValue(true);
+
+    const logoutHook = await renderHook(
+      ({ token }: { token: string | null }) =>
+        useReceiptShareFlow({
+          apiUrl: 'http://10.0.2.2:8000',
+          authToken: token,
+          extractText: extractAfterLogout,
+          cleanupCachedImage: cleanupAfterLogout,
+          validateImageFile: () =>
+            new Promise((resolve) => {
+              resolveLogoutValidation = resolve;
+            }),
+        }),
+      { initialProps: { token: FAKE_TOKEN_A as string | null } }
+    );
+
+    let logoutFlowPromise: Promise<void> | undefined;
+    await act(async () => {
+      logoutFlowPromise =
+        logoutHook.result.current.processSharedImage(FAKE_IMAGE_URI);
+      await Promise.resolve();
+    });
+
+    expect(logoutHook.result.current.state.status).toBe('reading_ocr');
+
+    await logoutHook.rerender({ token: null });
+    expect(logoutHook.result.current.state.status).toBe('idle');
+    expect(cleanupAfterLogout).toHaveBeenCalledWith(FAKE_IMAGE_URI);
+
+    await act(async () => {
+      resolveLogoutValidation?.({ valid: true });
+      await logoutFlowPromise;
+    });
+
+    expect(logoutHook.result.current.state.status).toBe('idle');
+    expect(extractAfterLogout).not.toHaveBeenCalled();
+    await logoutHook.unmount();
+
+    // Part C: unmount while validateImageFile is pending.
+    let resolveUnmountValidation:
+      | ((result: { readonly valid: true }) => void)
+      | null = null;
+    const extractAfterUnmount = jest.fn().mockResolvedValue(FAKE_RECEIPT_TEXT);
+    const cleanupAfterUnmount = jest.fn().mockResolvedValue(true);
+
+    const unmountHook = await renderHook(() =>
+      useReceiptShareFlow({
+        apiUrl: 'http://10.0.2.2:8000',
+        authToken: FAKE_TOKEN_A,
+        extractText: extractAfterUnmount,
+        cleanupCachedImage: cleanupAfterUnmount,
+        validateImageFile: () =>
+          new Promise((resolve) => {
+            resolveUnmountValidation = resolve;
+          }),
+      })
+    );
+
+    let unmountFlowPromise: Promise<void> | undefined;
+    await act(async () => {
+      unmountFlowPromise =
+        unmountHook.result.current.processSharedImage(FAKE_IMAGE_URI);
+      await Promise.resolve();
+    });
+
+    expect(unmountHook.result.current.state.status).toBe('reading_ocr');
+
+    await unmountHook.unmount();
+    expect(cleanupAfterUnmount).toHaveBeenCalledWith(FAKE_IMAGE_URI);
+
+    await act(async () => {
+      resolveUnmountValidation?.({ valid: true });
+      await unmountFlowPromise;
+    });
+
+    expect(extractAfterUnmount).not.toHaveBeenCalled();
+  });
+
+  it('checks apiUrl and authToken synchronously before calling validateImageFile', async () => {
+    const validateMock = jest.fn().mockResolvedValue({ valid: true });
+    const cleanupMock = jest.fn().mockResolvedValue(true);
+
+    const unauthHook = await renderHook(() =>
+      useReceiptShareFlow({
+        apiUrl: 'http://10.0.2.2:8000',
+        authToken: null,
+        cleanupCachedImage: cleanupMock,
+        validateImageFile: validateMock,
+      })
+    );
+
+    await act(async () => {
+      await unauthHook.result.current.processSharedImage(FAKE_IMAGE_URI);
+    });
+
+    expect(unauthHook.result.current.state.status).toBe('auth_required');
+    expect(validateMock).not.toHaveBeenCalled();
+    expect(cleanupMock).toHaveBeenCalledWith(FAKE_IMAGE_URI);
+    await unauthHook.unmount();
+
+    const noConfigHook = await renderHook(() =>
+      useReceiptShareFlow({
+        apiUrl: '',
+        authToken: FAKE_TOKEN_A,
+        cleanupCachedImage: cleanupMock,
+        validateImageFile: validateMock,
+      })
+    );
+
+    await act(async () => {
+      await noConfigHook.result.current.processSharedImage(FAKE_IMAGE_URI_2);
+    });
+
+    expect(noConfigHook.result.current.state.status).toBe('error');
+    if (noConfigHook.result.current.state.status === 'error') {
+      expect(noConfigHook.result.current.state.kind).toBe('config');
+    }
+    expect(validateMock).not.toHaveBeenCalled();
+    expect(cleanupMock).toHaveBeenCalledWith(FAKE_IMAGE_URI_2);
+    await noConfigHook.unmount();
+  });
+
+  it('rejects oversized, spoofed non-image, and unavailable shared files end-to-end through StrugoApp', async () => {
+    // Case 1: Oversized file on disk (even when ShareIntent metadata size looks small).
+    mockSharedFileByUri = {
+      [FAKE_IMAGE_URI]: {
+        exists: true,
+        size: MAX_SHARED_IMAGE_BYTES + 1,
+        header: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+      },
+    };
+    const oversizedExtract = jest.fn();
+    const oversizedSubmit = jest.fn();
+    const oversizedCleanup = jest.fn().mockResolvedValue(true);
+
+    const oversizedRender = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={oversizedExtract}
+        submitReceipt={oversizedSubmit}
+        cleanupCachedImage={oversizedCleanup}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-error')).toBeTruthy();
+    });
+    expect(screen.getByTestId('receipt-error-message')).toHaveTextContent(
+      'Ukuran gambar terlalu besar. Pilih gambar struk di bawah 20 MB.'
+    );
+    expect(screen.queryByTestId('receipt-retry-button')).toBeNull();
+    expect(oversizedCleanup).toHaveBeenCalledWith(FAKE_IMAGE_URI);
+    expect(oversizedExtract).not.toHaveBeenCalled();
+    expect(oversizedSubmit).not.toHaveBeenCalled();
+    await oversizedRender.unmount();
+
+    // Case 2: Spoofed non-image (PDF header disguised as .jpg).
+    mockSharedFileByUri = {
+      [FAKE_IMAGE_URI_2]: {
+        exists: true,
+        size: 4096,
+        header: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]),
+      },
+    };
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(FAKE_IMAGE_URI_2),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+    const spoofedExtract = jest.fn();
+    const spoofedSubmit = jest.fn();
+    const spoofedCleanup = jest.fn().mockResolvedValue(true);
+
+    const spoofedRender = await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={spoofedExtract}
+        submitReceipt={spoofedSubmit}
+        cleanupCachedImage={spoofedCleanup}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-error')).toBeTruthy();
+    });
+    expect(screen.getByTestId('receipt-error-message')).toHaveTextContent(
+      'File yang dibagikan bukan gambar struk yang valid.'
+    );
+    expect(spoofedCleanup).toHaveBeenCalledWith(FAKE_IMAGE_URI_2);
+    expect(spoofedExtract).not.toHaveBeenCalled();
+    expect(spoofedSubmit).not.toHaveBeenCalled();
+    await spoofedRender.unmount();
+
+    // Case 3: Unavailable / missing file (exists: false).
+    const missingUri = 'file:///data/user/0/com.strugo.app/cache/missing.jpg';
+    mockSharedFileByUri = {
+      [missingUri]: {
+        exists: false,
+        size: 0,
+      },
+    };
+    mockShareState = {
+      isReady: true,
+      hasShareIntent: true,
+      shareIntent: createImageShareIntent(missingUri),
+      resetShareIntent: jest.fn(),
+      error: null,
+    };
+    const missingExtract = jest.fn();
+    const missingSubmit = jest.fn();
+    const missingCleanup = jest.fn().mockResolvedValue(true);
+
+    await render(
+      <StrugoApp
+        authToken={FAKE_TOKEN_A}
+        extractText={missingExtract}
+        submitReceipt={missingSubmit}
+        cleanupCachedImage={missingCleanup}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('receipt-error')).toBeTruthy();
+    });
+    expect(screen.getByTestId('receipt-error-message')).toHaveTextContent(
+      'File yang dibagikan bukan gambar struk yang valid.'
+    );
+    expect(missingCleanup).toHaveBeenCalledWith(missingUri);
+    expect(missingExtract).not.toHaveBeenCalled();
+    expect(missingSubmit).not.toHaveBeenCalled();
   });
 });

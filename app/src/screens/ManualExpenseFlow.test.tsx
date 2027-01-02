@@ -58,6 +58,27 @@ jest.mock('expo-share-intent', () => ({
   useShareIntent: () => mockShareState,
 }));
 
+jest.mock('expo-file-system', () => ({
+  FileMode: { ReadOnly: 'r' },
+  File: class MockFile {
+    readonly uri: string;
+    readonly exists = true;
+    readonly size = 64000;
+
+    constructor(uri: string) {
+      this.uri = uri;
+    }
+
+    open() {
+      return {
+        offset: 0,
+        readBytes: async () => new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+        close: () => {},
+      };
+    }
+  },
+}));
+
 jest.mock('expo-crypto', () => {
   const actual =
     jest.requireActual<typeof import('expo-crypto')>('expo-crypto');

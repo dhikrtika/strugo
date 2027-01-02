@@ -462,34 +462,54 @@ def test_simultaneous_deletes(headers):
 
 
 @pytest.mark.parametrize("phase", ["before_commit", "after_commit"])
-def test_delete_during_edit(headers, phase):
+def test_delete_during_edit(headers, phase, monkeypatch):
+    import main
+
     original = receipt(headers)
     path = f"{PATH}/{original['id']}"
-    editing, deleted = Event(), Event()
+    updated, paused, resume, deleting = Event(), Event(), Event(), Event()
+    update = main.update_expense
+    lock = main.lock_expenses
+
+    def observe_update(conn, cursor, sql, parameters, context, executemany):
+        if sql.startswith("UPDATE expenses "):
+            updated.set()
 
     def pause_edit(session):
-        if not editing.is_set():
-            editing.set()
-            assert deleted.wait(timeout=5)
+        paused.set()
+        assert resume.wait(timeout=5)
 
-    event.listen(Session, phase, pause_edit)
-    try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            edit = pool.submit(client.patch, path, headers=headers, json={"amount": 1})
-            try:
-                assert editing.wait(timeout=5)
-                response = client.delete(path, headers=headers)
-            finally:
-                deleted.set()
-            result = edit.result()
-    finally:
-        event.remove(Session, phase, pause_edit)
+    def edit(db, *args):
+        event.listen(db.connection(), "after_cursor_execute", observe_update)
+        event.listen(db, phase, pause_edit)
+        return update(db, *args)
 
-    assert response.status_code == 204
-    assert result.status_code == 404
-    assert result.content == (
-        b'{"error":{"code":"not_found","message":"Catatan tidak ditemukan."}}'
-    )
+    def start_delete(db, user_id):
+        deleting.set()
+        lock(db, user_id)
+
+    monkeypatch.setattr(main, "update_expense", edit)
+    monkeypatch.setattr(main, "lock_expenses", start_delete)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        patch = pool.submit(client.patch, path, headers=headers, json={"amount": 1})
+        try:
+            assert paused.wait(timeout=5)
+            assert updated.is_set()
+            delete = pool.submit(client.delete, path, headers=headers)
+            assert deleting.wait(timeout=2)
+            if phase == "before_commit":
+                with pytest.raises(TimeoutError):
+                    delete.result(timeout=0.1)
+            else:
+                assert delete.result(timeout=2).status_code == 204
+            assert not patch.done()
+        finally:
+            resume.set()
+        result = patch.result()
+        assert delete.result().status_code == 204
+
+    assert result.status_code == 200
+    assert result.json() == {**original, "amount": 1}
     assert listed(headers) == {"expenses": []}
 
 

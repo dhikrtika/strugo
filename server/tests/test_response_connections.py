@@ -9,7 +9,7 @@ from database import engine
 from test_expenses import EXAMPLE, headers
 
 
-def test_connections_released_before_sending(headers, monkeypatch, observer):
+def test_connections_released_before_sending(headers, monkeypatch, failed_commit):
     monkeypatch.setattr(main, "verify_google_token", AsyncMock(return_value="user-b"))
     monkeypatch.setattr(main, "read_limit", main.ReadLimit())
     monkeypatch.setattr(main, "feedback_limit", main.ReadLimit(per_minute=10))
@@ -57,10 +57,7 @@ def test_connections_released_before_sending(headers, monkeypatch, observer):
     check("GET", "/v1/summary?month=2026-12", 401, auth={"Authorization": "Bearer invalid"})
     check("GET", "/v1/summary", 422)
 
-    with observer:
-        # A separate reader lets the DELETE run but prevents COMMIT.
-        observer.execute("BEGIN")
-        observer.execute("SELECT count(*) FROM expenses").fetchone()
+    with failed_commit("expenses"):
         check("DELETE", path, 500)
     check("DELETE", path, 204)
     check("DELETE", path, 404)

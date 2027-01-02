@@ -13,12 +13,13 @@ from alembic import command
 from alembic.config import Config
 from fastapi import Request
 from fastapi.testclient import TestClient
-from sqlalchemy import inspect, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import DateTime, inspect, text
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 import main
 from auth import create_session, get_or_create_user
 from database import engine
+from db_helpers import database_time
 from models import Feedback, User, utc_now
 
 PATH = "/v1/feedback"
@@ -47,10 +48,11 @@ def test_save_once_across_sessions(client, db, caplog):
         })
         assert response.status_code == 201
         assert response.json() == {"request_id": BODY["request_id"]}
-    row = db.execute(text("SELECT * FROM feedback")).mappings().one()
+    query = text("SELECT * FROM feedback").columns(created_at=DateTime(timezone=True))
+    row = db.execute(query).mappings().one()
     assert set(row) == {"request_id", "rating", "text", "created_at"}
     assert row["text"] == message and row["rating"] == 5
-    assert start <= datetime.fromisoformat(row["created_at"]).replace(tzinfo=UTC) <= utc_now()
+    assert start <= database_time(row["created_at"]) <= utc_now()
     assert "Catatan pribadi" not in caplog.text and token not in caplog.text
     assert client.get(PATH).status_code == 405
 
@@ -188,6 +190,26 @@ def run_feedback(*args):
     return subprocess.run(
         [sys.executable, "-m", "feedback", *args], capture_output=True, text=True,
     )
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="Memerlukan autentikasi PostgreSQL.")
+def test_feedback_connection_error(monkeypatch):
+    user, password = f"uji_{uuid4().hex}", uuid4().hex
+    url = engine.url.set(username=user, password=password)
+    monkeypatch.setenv("DATABASE_URL", url.render_as_string(hide_password=False))
+    result = run_feedback()
+    assert result.returncode != 0
+    assert password not in result.stdout + result.stderr
+    assert user in result.stderr
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="Memerlukan pg_terminate_backend.")
+def test_disconnect_during_statement_hides_details(db):
+    with pytest.raises(DBAPIError) as error:
+        db.execute(text("SELECT pg_terminate_backend(pg_backend_pid())"))
+    assert error.value.connection_invalidated
+    original = error.value.orig
+    assert original.args == (type(original).__name__,)
 
 
 @pytest.mark.parametrize("args", [

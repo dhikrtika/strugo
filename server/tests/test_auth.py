@@ -30,6 +30,7 @@ import auth
 import google_certs
 from config import Settings, settings
 from database import engine
+from db_helpers import database_time
 from google_certs import GoogleCertificates
 from main import app
 from models import Budget, Expense, LoginSession, User, utc_now
@@ -148,12 +149,6 @@ def test_health_while_login_waits_for_google(db, google_token, monkeypatch):
         finally:
             release.set()
         assert pending.result().status_code == 200
-
-
-def database_time(value):
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value
 
 
 def test_database_time_preserves_the_instant():
@@ -291,6 +286,7 @@ def test_login_clears_expired_sessions_in_batches(db, google_token):
             assert expired.one().token_hash == "0"
 
 
+@pytest.mark.skipif(engine.dialect.name != "sqlite", reason="EXPLAIN QUERY PLAN khusus SQLite.")
 def test_login_cleanup_uses_expiry_index(db, google_token):
     plan = []
 
@@ -866,11 +862,9 @@ def logout(token):
 
 
 @pytest.mark.parametrize("operation", ["login", "logout"])
-def test_auth_commit_failure_keeps_original_session(db, google_token, observer, operation):
+def test_auth_commit_failure_keeps_original_session(db, google_token, failed_commit, operation):
     token = login(google_token()).json()["token"]
-    with observer:
-        observer.execute("BEGIN")
-        observer.execute("SELECT count(*) FROM login_sessions").fetchone()
+    with failed_commit("login_sessions"):
         response = login(google_token()) if operation == "login" else logout(token)
         assert response.status_code == 500
 

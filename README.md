@@ -104,7 +104,7 @@ Panduan lengkap, termasuk pengaturan Google dan perintah tes: [server/README.md]
 | Bagian | Dibuat dengan |
 |---|---|
 | [Aplikasi](app/) | React Native, Expo, TypeScript, dan ML Kit untuk membaca teks di HP |
-| [Server](server/) | Python, FastAPI, SQLAlchemy, dan SQLite. Pindah ke PostgreSQL saat sudah online |
+| [Server](server/) | Python, FastAPI, SQLAlchemy, SQLite (bawaan) atau PostgreSQL |
 
 Format data antara aplikasi dan server ada di [docs/api.md](docs/api.md).
 

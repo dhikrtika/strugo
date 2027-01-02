@@ -40,23 +40,62 @@ Aplikasi React Native dan Expo untuk mencatat pengeluaran QRIS dan melihat sisa 
      EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID=<WEB_CLIENT_ID>.apps.googleusercontent.com
      ```
 
-   - **HP Android fisik** (komputer dan HP di Wi-Fi yang sama):
+   - **HP Android fisik melalui USB**: aktifkan USB debugging, sambungkan HP ke komputer, lalu jalankan `adb reverse tcp:8000 tcp:8000`. Atur alamat server ke loopback komputer melalui koneksi USB:
 
      ```env
-     EXPO_PUBLIC_API_URL=http://<IP-LOKAL-KOMPUTER>:8000
+     EXPO_PUBLIC_API_URL=http://127.0.0.1:8000
      EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID=<WEB_CLIENT_ID>.apps.googleusercontent.com
      ```
 
+     `http://10.0.2.2:8000` hanya alamat khusus Android Emulator untuk mengakses komputer host. HP fisik tidak memakai jaringan emulator itu. `adb reverse` meneruskan port 8000 dari HP ke komputer melalui USB, jadi tidak perlu Wi-Fi atau membuka port firewall.
+
+   - **HP Android fisik melalui Wi-Fi/LAN**: sambungkan komputer dan HP ke jaringan yang sama. Jalankan server agar menerima koneksi dari jaringan lokal, dari folder `server/`:
+
+     ```sh
+     uv run fastapi dev main.py --host 0.0.0.0 --port 8000 --no-proxy-headers
+     ```
+
+     Atur alamat server ke alamat IPv4 lokal komputer, bukan `127.0.0.1`:
+
+     ```env
+     EXPO_PUBLIC_API_URL=http://<IP-LAN-KOMPUTER>:8000
+     EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID=<WEB_CLIENT_ID>.apps.googleusercontent.com
+     ```
+
+     Jika HP tidak dapat terhubung, izinkan koneksi masuk pada port 8000 di firewall komputer.
+
    - **Server online**: gunakan alamat `https://...` sesuai `docs/api.md`.
 
-   Jangan pernah memasukkan berkas `.env` atau Client ID asli ke Git.
+   Setelah mengubah variabel `EXPO_PUBLIC_*`, hentikan dan mulai ulang Metro, lalu muat ulang aplikasi. Untuk build yang menyertakan bundle sendiri, buat build baru. Jangan pernah memasukkan berkas `.env` atau Client ID asli ke Git.
 
 ### Pengaturan Google Cloud OAuth untuk Android Development Build
 
 1. Buka **Google Cloud Console** -> **APIs & Services** -> **OAuth consent screen**, lalu siapkan layar persetujuan (External, mode Testing dengan email penguji).
-2. Buat dua kredensial di **Credentials** -> **Create Credentials** -> **OAuth client ID**:
-   - **Web application**: salin Client ID-nya ke `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` di `app/.env` (dan pakai Client ID yang sama di server untuk memverifikasi `aud` pada `id_token`).
-   - **Android**: isi package name `com.strugo.app` (sesuai `expo.android.package` di `app/app.json`) dan **SHA-1** debug keystore lokal (`keytool -list -v -keystore android/app/debug.keystore -alias androiddebugkey -storepass android -keypass android` setelah prebuild).
+2. Buat kredensial **Android** dan **Web application** di **Credentials** -> **Create Credentials** -> **OAuth client ID**:
+   - **Android**: isi package name `com.strugo.app` (sesuai `expo.android.package` di `app/app.json`) dan SHA-1 sertifikat yang menandatangani APK. Login native dengan `@react-native-google-signin/google-signin` memerlukan kecocokan package dan SHA-1 ini. Jika tidak cocok atau kredensial Android belum dibuat, Google Sign-In dapat gagal dengan `DEVELOPER_ERROR` (kode error `10`).
+   - **Web application**: salin Client ID ke `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` di `app/.env` dan ke `GOOGLE_CLIENT_ID` di `server/.env`. Keduanya harus memakai Web Client ID yang sama agar Google memberikan `idToken` yang dapat diterima server. Jangan isi `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` dengan Android Client ID.
+
+   Untuk melihat SHA-1 **Android Development Build lokal**, jalankan dari folder `app/` setelah Android project dibuat oleh prebuild:
+
+   ```sh
+   cd android
+   ./gradlew signingReport
+   ```
+
+   Di Windows PowerShell, gunakan:
+
+   ```powershell
+   cd android
+   .\gradlew.bat signingReport
+   ```
+
+   Cari nilai `SHA1` pada variant `debug`. Alternatifnya, dari folder `app/`, baca debug keystore langsung:
+
+   ```sh
+   keytool -list -v -keystore android/app/debug.keystore -alias androiddebugkey -storepass android -keypass android
+   ```
+
+   Untuk melihat kredensial Android yang dipakai **EAS Build atau build rilis**, jalankan `eas credentials --platform android` dari folder `app/` dan periksa keystore Android. Debug keystore lokal dan keystore EAS/rilis biasanya memiliki SHA-1 berbeda. Daftarkan masing-masing SHA-1 sebagai OAuth Client ID Android dengan package name `com.strugo.app` jika kamu menguji kedua jenis build.
 3. Token sesi server yang diterima dari `POST /v1/auth/google` disimpan hanya di penyimpanan terenkripsi perangkat lewat `expo-secure-store`.
 
 4. Bangun dan jalankan **Android Development Build** (otomatis menjalankan Expo prebuild untuk `androidIntentFilters: ["image/*"]`, `expo-secure-store`, Google Sign-In, dan ML Kit OCR):
